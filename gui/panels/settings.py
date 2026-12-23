@@ -44,7 +44,7 @@ PLATFORM_CHOICES = [
     ),
     (TargetPlatform.DEVICE, "Real Android phone / tablet over USB or Wi-Fi"),
 ]
-if sys.platform == "win32":  # desktop mode uses Windows-only APIs
+if sys.platform in ("win32", "linux"):  # desktop backends: Windows, Linux (Hyprland)
     PLATFORM_CHOICES.insert(
         0, (TargetPlatform.DESKTOP, "PC client / desktop window (Blue Archive PC app)")
     )

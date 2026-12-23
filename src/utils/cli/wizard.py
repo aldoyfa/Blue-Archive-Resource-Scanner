@@ -30,10 +30,10 @@ def check_dependencies():
 def run_wizard(previous: AppSettings) -> tuple[dict[str, Any], list[Screen]]:
     header("Step 1 - Setup")
 
-    # Desktop mode drives the PC client window via Windows-only APIs, so it is
-    # only offered on Windows. Linux/macOS users scan an emulator/device over ADB.
+    # Desktop mode has Windows and Linux (Hyprland) backends; macOS uses ADB.
+    desktop_ok = sys.platform in ("win32", "linux")
     platform_options = []
-    if sys.platform == "win32":
+    if desktop_ok:
         platform_options.append(
             (
                 TargetPlatform.DESKTOP.value,
@@ -54,12 +54,12 @@ def run_wizard(previous: AppSettings) -> tuple[dict[str, Any], list[Screen]]:
     )
 
     default_platform = previous.target_platform
-    if default_platform == TargetPlatform.DESKTOP and sys.platform != "win32":
+    if default_platform == TargetPlatform.DESKTOP and not desktop_ok:
         default_platform = TargetPlatform.EMULATOR
 
-    if sys.platform != "win32":
+    if not desktop_ok:
         console.print(
-            "[dim]Desktop (PC client) mode is Windows-only; using ADB here.[/dim]"
+            "[dim]Desktop (PC client) mode is Windows/Linux only; using ADB here.[/dim]"
         )
 
     mode = choose(
