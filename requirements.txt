@@ -3,7 +3,7 @@ mss==10.2.0
 numpy==2.5.2
 opencv-python==5.0.0.93
 pillow==12.3.0
-PyAutoGUI==0.9.54
+PyAutoGUI==0.9.54; sys_platform == "win32"
 pytest==9.1.1
 pywin32==312; sys_platform == "win32"
 rapidfuzz==3.14.5
