@@ -59,3 +59,48 @@ def test_item_matching(path_config):
         result = json.load(f)
 
     assert result["123"] == 2  # Should match via rapidfuzz
+
+
+def _item(item_id, name, category="Material"):
+    return {
+        "id": item_id,
+        "name": name,
+        "rarity": "N",
+        "icon": f"icon_{item_id}",
+        "category": category,
+        "sub_category": None,
+        "tags": [],
+    }
+
+
+def _process(path_config, items, owned, extra=()):
+    path_config.items_processed.write_text(json.dumps(items))
+    path_config.items_extra.write_text(json.dumps(list(extra)))
+    path_config.scanned_counts.write_text(json.dumps(owned))
+    processor = ItemProcessor()
+    processor.process()
+    return json.loads(processor.output_file.read_text())
+
+
+def test_unowned_item_does_not_borrow_a_similar_items_count(path_config):
+    items = [
+        _item(4000, "Beginner Tech Notes (Hyakkiyako)"),
+        _item(4003, "Superior Tech Notes (Hyakkiyako)"),
+    ]
+    result = _process(path_config, items, {"Beginner Tech Notes (Hyakkiyako)": 9})
+    assert result == {"4000": 9, "4003": 0}
+
+
+def test_extra_items_are_reported_only_when_scanned(path_config):
+    extra = [
+        _item(5000, "Wavecat Pillow", "Favor"),
+        _item(10004, "Hina's Eleph", "SecretStone"),
+        _item(10010, "Shiroko's Eleph", "SecretStone"),
+    ]
+    result = _process(
+        path_config,
+        [_item(7, "Total Assault Coin", "Coin")],
+        {"Hina's Eleph": 60, "Wavecat Pillow": 1},
+        extra,
+    )
+    assert result == {"7": 0, "5000": 1, "10004": 60}

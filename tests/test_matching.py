@@ -320,3 +320,19 @@ def test_grid_results_use_the_matched_icon_name(path_config, monkeypatch):
     results = grids.process_ocr_results([object()], "Equipment", 1, space=None)
 
     assert results == {"Canonical Name": 3}
+
+
+def test_extra_item_is_not_renamed_to_a_lookalike(path_config):
+    space = ScriptSpace.for_screen(Size(1280, 720))
+    rows = [{"id": 1, "name": "Normal Tech Notes (Gehenna)", "icon": "known"}]
+    extra = [{"id": 2, "name": "Normal Tech Notes Choice Box", "icon": "extra"}]
+    path_config.items_processed.write_text(json.dumps(rows), encoding="utf-8")
+    path_config.items_extra.write_text(json.dumps(extra), encoding="utf-8")
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    box = identify_icon(image, space, "item", name="Normal Tech Notes Choice BOX")
+    notes = identify_icon(image, space, "item", name="Normal Tech Notes(Gehenna)")
+
+    assert box is None
+    assert notes is not None
+    assert notes.icon == "known"

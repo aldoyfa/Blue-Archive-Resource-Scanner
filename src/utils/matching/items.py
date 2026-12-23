@@ -12,7 +12,7 @@ import numpy as np
 
 from src.core.paths import Path_Config
 from src.utils.data.io import read_json_or
-from src.utils.data.text_matcher import closest_key
+from src.utils.data.text_matcher import closest_key, find_closest
 from src.utils.matching.artwork import icon_artwork, load_artwork
 from src.utils.matching.template import best_match, crop_region, scales_around
 
@@ -62,6 +62,26 @@ def name_for_icon(kind: str, icon: str) -> str | None:
     return None
 
 
+def _is_extra_item(name: str | None, rows: list[dict]) -> bool:
+    """Whether OCR read an item that only the extra dataset knows.
+
+    Those have no row to match against, so the picture or the lenient name
+    fallback would pick a lookalike ("... Tech Notes Choice Box" becoming
+    "... Tech Notes (Gehenna)") and hide that item's own count.
+    """
+    if not name:
+        return False
+    known = {row["name"] for row in rows if row.get("name")}
+    extra = {
+        row["name"]
+        for row in read_json_or(Path_Config.items_extra, [])
+        if row.get("name")
+    }
+    # Known names go first, so they win a tie.
+    match = find_closest(name, [*known, *(extra - known)])
+    return match is not None and match not in known
+
+
 def _rank(roi: np.ndarray, icons: list[str], kind: str, scales: list[float]):
     """``(score, icon)`` per matching artwork, best first."""
     scored: list[tuple[float, str]] = []
@@ -90,7 +110,8 @@ def identify_icon(
 
     ``kind`` selects the icon collection (``item`` or ``equipment``). The
     picture is tried first; ``name`` is the OCR hint used only when it is not
-    confident. Returns None when neither can decide.
+    confident. Returns None when neither can decide, or when the name belongs
+    to an item of the extra dataset.
     """
     if image is None or not hasattr(image, "shape") or kind not in _KINDS:
         return None
@@ -98,6 +119,8 @@ def identify_icon(
     rows = _rows(kind)
     if not rows:
         return None
+    if kind == "item" and _is_extra_item(name, rows):
+        return None  # the OCR name identifies it
     names_by_icon = {row["icon"]: row.get("name") for row in rows}
 
     region_name = _KINDS[kind][1]

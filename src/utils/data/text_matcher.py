@@ -36,6 +36,34 @@ def find_closest(
     return candidates[0] if candidates else None
 
 
+def assign_names(
+    scanned: Iterable[str], known: Iterable[str], threshold: float = 0.8
+) -> dict[str, str]:
+    """Pair scanned names with known names, as ``{known: scanned}``.
+
+    Each name is used at most once. Exact matches go first, so a scanned item
+    can never also supply the count of a similarly named item that was not
+    scanned ("Beginner ..." for "Superior ..."). A misspelled name only goes to
+    its single closest known name; if that one is taken, it stays unmatched.
+    """
+    known = list(dict.fromkeys(known))
+    known_set = set(known)
+    pairs = {name: name for name in scanned if name in known_set}
+
+    fuzzy = []
+    for name in scanned:
+        if name in known_set:
+            continue
+        match = process.extractOne(
+            name, known, scorer=fuzz.ratio, score_cutoff=threshold * 100
+        )
+        if match:
+            fuzzy.append((match[1], match[0], name))
+    for _score, target, name in sorted(fuzzy, key=lambda row: -row[0]):
+        pairs.setdefault(target, name)
+    return pairs
+
+
 def closest_key(
     query: str | None,
     mapping: Mapping[str, Any],

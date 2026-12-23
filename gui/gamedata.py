@@ -123,7 +123,10 @@ def _as_int(value: object) -> int | None:
 
 @lru_cache(maxsize=1)
 def _items() -> dict[int, dict]:
-    return _by_id(_load(Path_Config.items_processed))
+    return {
+        **_by_id(_load(Path_Config.items_extra)),
+        **_by_id(_load(Path_Config.items_processed)),
+    }
 
 
 @lru_cache(maxsize=1)

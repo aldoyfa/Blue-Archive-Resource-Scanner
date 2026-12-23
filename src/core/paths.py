@@ -20,6 +20,9 @@ class PathConfig:
 
         self.equipment_processed = self.DATA_DIR / "equipment_processed.json"
         self.items_processed = self.DATA_DIR / "items_processed.json"
+        # Items the synced dataset leaves out (Elephs, gifts, choice boxes ...).
+        # A separate file, so a data sync never overwrites it.
+        self.items_extra = self.DATA_DIR / "items_extra.json"
         self.students_processed = self.DATA_DIR / "students_processed.json"
         self.currency_processed = self.DATA_DIR / "currency_processed.json"
 
