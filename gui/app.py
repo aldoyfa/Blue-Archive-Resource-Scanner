@@ -1,10 +1,10 @@
 """Main window.
 
-Shell: a command bar (context + quick actions), a run strip with the primary
-scanner action, a notebook (Scanner, Data, Tools), the log as a collapsible /
-maximizable bottom drawer, and a status bar with state and live progress.
+Shell: a top bar (title + context + quick links + run controls), a left page
+rail (Scanner, Data, Tools), the active page, a collapsible / maximizable
+bottom log drawer, and a status bar with state and live progress.
 
-The scanner's Run is always one click away above the tabs; each tool runs from
+The scanner's Run is always one click away in the top bar; each tool runs from
 its own page. This module also owns the shared plumbing: the queue bridging
 worker threads to Tk, the child-process manager, the Data tab's unsaved-edit
 guards, hotkeys and the dependency check.
@@ -13,9 +13,9 @@ guards, hotkeys and the dependency check.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import queue
-import subprocess
 import sys
 import threading
 import time
@@ -32,7 +32,6 @@ from gui.panels.settings import DEFAULT_SCREENS, SettingsDialog
 from gui.panels.status_bar import StatusBar
 from gui.panels.tools_tab import ToolsTab
 from gui.process import (
-    ANSI_ESCAPE_RE,
     CONTROL_TAG,
     PROGRESS_TAG,
     ProcessManager,
@@ -41,8 +40,11 @@ from gui.process import (
 from gui.registry import SELECTABLE_SCREENS, TOOLS
 from gui.theme import apply_title_bar, theme_mode, theme_name
 from gui.ui import (
-    MUTED,
     OUTCOME_STYLE,
+    PANEL,
+    PANEL_LABEL,
+    PANEL_MUTED,
+    RailNav,
     RunStrip,
     apply_muted,
     button,
@@ -52,7 +54,9 @@ from gui.ui import (
 )
 from src.core.config import AppSettings, Config
 from src.core.paths import Path_Config
+from src.core.run_control import PAUSE_COMMAND, RESUME_COMMAND
 from src.utils.cli.config_utils import load_screens_from_config, write_screen_config
+from src.utils.hotkeys import HotkeySettings, pynput_hotkey
 
 try:
     from pynput import keyboard
@@ -66,8 +70,8 @@ TAB_LABELS = (("Scanner", "radar"), ("Data", "table"), ("Tools", "tools"))
 
 # Each pane keeps at least this many pixels; a collapsed log keeps its header.
 MIN_PANE_HEIGHT = 140
-COLLAPSED_LOG_HEIGHT = 44
-LOG_PANE_SHARE = 0.3  # of the pane area, when no usable split was saved
+COLLAPSED_LOG_HEIGHT = 42
+LOG_PANE_SHARE = 0.28  # of the pane area, when no usable split was saved
 
 # Queue pump: drain in batches (one widget update per batch, not per line) and
 # poll faster only while output is flowing.
@@ -102,8 +106,6 @@ class ControlPanel(ttk.Window):
 
     def __init__(self, debug: bool = False):
         self._saved = window_state.load()
-        # The remote artwork root lives in gui_state.json (not AppSettings), and
-        # must be in place before the Data tab's image service starts loading.
         self._dark = self._saved.get("theme") == "dark"
         super().__init__(themename=theme_name(self._dark), title=WINDOW_TITLE)
         apply_muted()
@@ -114,9 +116,9 @@ class ControlPanel(ttk.Window):
         self.minsize(1000, 660)
         self.geometry(
             window_state.centered_geometry(
-                "1200x820", window_state.desktop_bounds(self)
+                "1240x820", window_state.desktop_bounds(self)
             )
-            or "1200x820"
+            or "1240x820"
         )
 
         # Worker threads / child processes feed this; the Tk loop drains it.
@@ -138,8 +140,8 @@ class ControlPanel(ttk.Window):
         self._run_started = 0.0
         self._elapsed_job: str | None = None
         self._poll_job: str | None = None
-        # The log is secondary: it starts collapsed and opens on demand (a run
-        # opens it automatically). The last state is restored on the next start.
+        # The log starts collapsed and opens on demand (a run opens it
+        # automatically). The last state is restored on the next start.
         saved_log_state = self._saved.get("log_state")
         self._log_state = (
             saved_log_state
@@ -149,6 +151,8 @@ class ControlPanel(ttk.Window):
         self._log_height: int | None = None  # expanded height in pixels
         self._running_tool: str | None = None  # key of the tool being run, if any
         self._running_kind: str | None = None  # "scanner" | "tool"
+        self._paused = False  # the running command was paused by the user
+        self._hotkey_hint_shown = False
         self._data_dirty = False
 
         self._build_ui()
@@ -159,9 +163,11 @@ class ControlPanel(ttk.Window):
         self._append_log(WINDOW_TITLE, "header")
         self._append_log(f"Project root: {Path_Config.PROJECT_ROOT}", "dim")
         self._append_log(f"Python: {sys.executable}", "dim")
+        hotkeys = HotkeySettings.load()
         self._append_log(
-            "Hotkeys: F5 scanner · F2/Esc stop · Ctrl+1/2/3 tabs · Ctrl+F find "
-            "· Ctrl+, settings · Ctrl+O output · Ctrl+L log",
+            f"Hotkeys: F5 scanner · {hotkeys.pause} pause · "
+            f"{hotkeys.stop}/Esc stop · Ctrl+1/2/3 pages · / or Ctrl+F find "
+            "· ↑/↓ step · Ctrl+Enter edit · Ctrl+, settings · Ctrl+O output",
             "dim",
         )
         self._start_hotkey_listener()
@@ -175,22 +181,34 @@ class ControlPanel(ttk.Window):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
 
-        bar = ttk.Frame(self, padding=(20, 12, 20, 10))
+        # Row 0: Tinted top command bar
+        bar = ttk.Frame(self, style=PANEL, padding=(16, 9, 16, 9))
         bar.grid(row=0, column=0, sticky="ew")
-        brand = ttk.Frame(bar)
+
+        brand = ttk.Frame(bar, style=PANEL)
         brand.pack(side="left")
         ttk.Label(
             brand,
             text=WINDOW_TITLE,
-            bootstyle="info",
-            font=heading(9),
+            style=PANEL_LABEL,
+            font=heading(11),
         ).pack(anchor="w")
-        # ttk.Label(brand, text=WINDOW_TITLE, font=heading(16)).pack(
-        #     anchor="w", pady=(2, 0)
-        # )
-        self._context = ttk.Label(brand, style=MUTED)
-        self._context.pack(anchor="w", pady=(3, 0))
-        # Packed right-to-left: reads "Output  About  Settings  Theme".
+        self._context = ttk.Label(brand, style=PANEL_MUTED)
+        self._context.pack(anchor="w", pady=(1, 0))
+
+        # Packed right-to-left: [Output] [About] [Settings] [Theme] | [Run] [Pause] [Stop]
+        self._run_strip = RunStrip(
+            bar,
+            on_run_scanner=self._run_scanner,
+            on_stop=self._processes.stop,
+            on_pause=self._toggle_pause,
+        )
+        self._run_strip.pack(side="right")
+
+        ttk.Separator(bar, orient="vertical").pack(
+            side="right", fill="y", padx=12, pady=3
+        )
+
         self._theme_button = button(
             bar,
             "",
@@ -202,14 +220,14 @@ class ControlPanel(ttk.Window):
         button(
             bar,
             "Settings",
-            "gear-fill",
+            "gear",
             command=self._open_settings,
             tip="Open settings (Ctrl+,)",
-        ).pack(side="right", padx=6)
+        ).pack(side="right", padx=(0, 6))
         button(
             bar,
             "",
-            "info-circle-fill",
+            "info-circle",
             command=self._open_about,
             tip="About this application",
         ).pack(side="right", padx=(0, 6))
@@ -219,51 +237,50 @@ class ControlPanel(ttk.Window):
             "folder2-open",
             command=lambda: self._open_folder(folders.OUTPUT),
             tip="Open the output folder (Ctrl+O)",
-        ).pack(side="right")
+        ).pack(side="right", padx=(0, 6))
 
-        ttk.Separator(self, orient="horizontal").grid(row=0, column=0, sticky="sew")
+        # Row 1: Hairline under top bar
+        ttk.Separator(self, orient="horizontal").grid(row=1, column=0, sticky="ew")
 
-        # The one primary action sits above every tab; tools run from their
-        # own page instead of a second global button.
-        self._run_strip = RunStrip(
-            self,
-            on_run_scanner=self._run_scanner,
-            on_stop=self._processes.stop,
-        )
-        self._run_strip.grid(row=1, column=0, sticky="ew")
-
+        # Row 2: Main workspace + collapsible log drawer (edge-to-edge)
         panes = ttk.Panedwindow(self, orient="vertical")
-        panes.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 4))
+        panes.grid(row=2, column=0, sticky="nsew")
         self._panes = panes
 
-        # Main area: the Scanner / Data / Tools notebook. The primary Run
-        # lives in the strip above, so a scan never needs a tab change first.
         main = ttk.Frame(panes)
-        main.columnconfigure(0, weight=1)
+        main.columnconfigure(2, weight=1)
         main.rowconfigure(0, weight=1)
         self._main = main
 
-        self._tabs = ttk.Notebook(main)
-        self._tabs.grid(row=0, column=0, sticky="nsew")
+        self._nav = RailNav(main, TAB_LABELS, on_change=self._on_tab_changed)
+        self._nav.grid(row=0, column=0, sticky="nsw")
+        ttk.Separator(main, orient="vertical").grid(row=0, column=1, sticky="ns")
+
+        workspace = ttk.Frame(main)
+        workspace.columnconfigure(0, weight=1)
+        workspace.rowconfigure(0, weight=1)
+        workspace.grid(row=0, column=2, sticky="nsew")
+
         self.overview_page = OverviewPage(
-            self._tabs, on_edit_settings=self._open_settings
+            workspace,
+            on_edit_settings=self._open_settings,
+            on_open_file=self._open_in_data,
         )
-        # Placeholder until the Data tab is first shown (see _ensure_data_page).
-        self._data_host = ttk.Frame(self._tabs)
+        # Placeholder until the Data page is first shown (see _ensure_data_page).
+        self._data_host = ttk.Frame(workspace)
         self.tools_tab = ToolsTab(
-            self._tabs,
+            workspace,
             tools=TOOLS,
             on_notice=self._queue_log,
             on_run=self._run_tool,
             active_file=self._active_data_path,
             on_open_in_data=self._open_in_data,
         )
-        for page, (label, _icon) in zip(
-            (self.overview_page, self._data_host, self.tools_tab), TAB_LABELS
-        ):
-            self._tabs.add(page, text=f" {label}", compound="left")
-        self._refresh_tab_icons()
-        self._tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._pages = (self.overview_page, self._data_host, self.tools_tab)
+        for page in self._pages:
+            page.grid(row=0, column=0, sticky="nsew")
+        self._nav.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._show_page(self._nav.current)
 
         panes.add(main, weight=3)
         self.log_panel = LogPanel(
@@ -272,29 +289,41 @@ class ControlPanel(ttk.Window):
             on_toggle_collapse=lambda: self._toggle_log(LOG_COLLAPSED),
             on_open_folder=self._open_folder,
         )
-        panes.add(self.log_panel, weight=2)
+        panes.add(self.log_panel, weight=1)
 
+        # Row 3: Hairline above status bar
+        ttk.Separator(self, orient="horizontal").grid(row=3, column=0, sticky="ew")
+
+        # Row 4: Status bar
         self.status_bar = StatusBar(self)
-        self.status_bar.grid(row=3, column=0, sticky="ew")
+        self.status_bar.grid(row=4, column=0, sticky="ew")
 
         self.overview_page.refresh()
         self._refresh_context()
         self._apply_log_layout()
 
+    def _show_page(self, index: int) -> None:
+        """Raise the active workspace page (all pages share one grid cell)."""
+        if 0 <= index < len(self._pages):
+            self._pages[index].tkraise()
+
     def _bind_keys(self) -> None:
         # bind_all so the hotkeys work no matter which widget has focus.
         bindings = {
             "<F5>": self._run_scanner,
-            "<F2>": self._processes.stop,
             "<Escape>": self._escape,
             "<Control-s>": self._save_data,
             "<Control-f>": self._focus_search,
             "<Control-comma>": self._open_settings,
             "<Control-l>": self._focus_log,
             "<Control-o>": lambda: self._open_folder(folders.OUTPUT),
-            "<Control-Key-1>": lambda: self._tabs.select(TAB_SCANNER),
-            "<Control-Key-2>": lambda: self._tabs.select(TAB_DATA),
-            "<Control-Key-3>": lambda: self._tabs.select(TAB_TOOLS),
+            "<Control-Key-1>": lambda: self._nav.select(TAB_SCANNER),
+            "<Control-Key-2>": lambda: self._nav.select(TAB_DATA),
+            "<Control-Key-3>": lambda: self._nav.select(TAB_TOOLS),
+            "<slash>": self._data_shortcut_search,
+            "<Up>": lambda e: self._data_shortcut_step(-1, e),
+            "<Down>": lambda e: self._data_shortcut_step(1, e),
+            "<Control-Return>": self._data_shortcut_editor,
         }
         for sequence, action in bindings.items():
             self.bind_all(sequence, lambda _e, action=action: action())
@@ -304,6 +333,48 @@ class ControlPanel(ttk.Window):
             self._settings_dialog is None
         ):  # while Settings is open, Esc closes it instead
             self._processes.stop()
+
+    def _data_shortcut_ok(self) -> bool:
+        return (
+            self._tab == TAB_DATA
+            and self.data_page is not None
+            and self._settings_dialog is None
+            and not self._about_open
+        )
+
+    @staticmethod
+    def _typing_in_field(event) -> bool:
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return False
+        try:
+            return str(widget.winfo_class()) in (
+                "TEntry",
+                "Entry",
+                "Text",
+                "TCombobox",
+                "Combobox",
+                "TSpinbox",
+                "Spinbox",
+            )
+        except Exception:  # noqa: BLE001 - widget vanished mid-event
+            return False
+
+    def _data_shortcut_search(self, event=None) -> None:
+        if self._data_shortcut_ok() and not self._typing_in_field(event):
+            self.data_page.focus_search()
+
+    def _data_shortcut_step(self, delta: int, event=None) -> None:
+        if (
+            self._data_shortcut_ok()
+            and not self._typing_in_field(event)
+            and self.data_page.view_mode == "cards"
+        ):
+            self.data_page._select_neighbour(delta)
+
+    def _data_shortcut_editor(self, event=None) -> None:
+        if self._data_shortcut_ok() and not self._typing_in_field(event):
+            self.data_page.focus_editor()
 
     # ------------------------------------------------------------------
     # Theme
@@ -324,10 +395,7 @@ class ControlPanel(ttk.Window):
         self._dark = not self._dark
         self.configure(cursor="watch")  # rebuilding the theme takes a moment
         self.update_idletasks()
-        # ``theme_mode`` switches inside the registered family; both variants
-        # come from the same accent tokens (see gui/theme.py).
         self.theme_mode = theme_mode(self._dark)
-        # Things the theme engine does not recolour on its own.
         apply_muted()
         self.tools_tab.tool_list.restyle()
         if self.data_page is not None:
@@ -339,35 +407,29 @@ class ControlPanel(ttk.Window):
 
     def _refresh_tab_icons(self) -> None:
         for index, (_label, icon) in enumerate(TAB_LABELS):
-            self._tabs.tab(index, image=ttk.Icon(icon, 16))
+            self._nav.set_icon(index, icon)
 
     # ------------------------------------------------------------------
-    # Tabs
+    # Pages
     # ------------------------------------------------------------------
     @property
     def _tab(self) -> int:
-        return self._tabs.index("current")
+        return self._nav.current
 
     def _on_tab_changed(self, _event=None) -> None:
-        if self._tab == TAB_DATA:
-            # The Data tab is built (and its file loaded) the first time it
-            # is shown.
+        self._show_page(self._nav.current)
+        if self._tab == TAB_SCANNER:
+            self.overview_page.refresh()
+        elif self._tab == TAB_DATA:
             self._ensure_data_page()
         elif self._tab == TAB_TOOLS:
-            # The Tools tab builds its pages on first show; nothing is built
-            # during startup.
             if self.tools_tab.current is None:
                 self.tools_tab.show(self._remembered_tool or TOOLS[0].key)
                 self._remembered_tool = None
-            # The Data tab may have opened another file since the last look.
             self.tools_tab.refresh_files()
 
     def _ensure_data_page(self, *, load_initial: bool = True):
-        """Create the Data tab on first use and return it.
-
-        Startup only builds the light pages. This one has the card grid, the
-        image service and the editor, so it is imported lazily too.
-        """
+        """Create the Data tab on first use and return it."""
         if self.data_page is not None:
             return self.data_page
         from gui.panels.data_page import DataPage
@@ -383,6 +445,7 @@ class ControlPanel(ttk.Window):
         if load_initial:
             self.data_page.load_initial(self._initial_data_file)
             self._initial_data_file = None
+        self.data_page.apply_preferences(self._saved)
         return self.data_page
 
     def _active_data_path(self) -> Path | None:
@@ -396,9 +459,11 @@ class ControlPanel(ttk.Window):
         settings = Config.settings
         platform = platform_short(settings.target_platform.value)
         count = len(load_screens_from_config())
-        sync = "data sync on" if settings.enable_sync else "offline"
+        update = (
+            "data update on" if settings.update_data_on_start else "data update off"
+        )
         self._context.configure(
-            text=f"{platform} · {count}/{len(SELECTABLE_SCREENS)} screens · {sync}"
+            text=f"{platform} · {count}/{len(SELECTABLE_SCREENS)} screens · {update}"
         )
         self.status_bar.set_context(f"{platform} · {count} screens")
 
@@ -441,6 +506,7 @@ class ControlPanel(ttk.Window):
         self,
         settings: AppSettings,
         screens: list,
+        hotkeys: HotkeySettings,
     ) -> None:
         """Persist settings and refresh the GUI."""
         if not screens:
@@ -452,9 +518,11 @@ class ControlPanel(ttk.Window):
 
         Config.save(settings)
         write_screen_config(screens)
+        hotkeys.save()
 
         self._append_log(
-            "Saved config/settings.json and config/screen_config.json",
+            "Saved config/settings.json, config/screen_config.json and "
+            "config/hotkeys.json",
             "ok",
         )
 
@@ -469,6 +537,7 @@ class ControlPanel(ttk.Window):
 
         self._refresh_context()
         self.overview_page.refresh()
+        self._start_hotkey_listener()
 
     # ------------------------------------------------------------------
     # Running commands
@@ -481,6 +550,8 @@ class ControlPanel(ttk.Window):
         return self._settings_dialog is not None
 
     def _run_scanner(self) -> None:
+        if self._processes.running:
+            return
         if self._busy():
             return
         if not load_screens_from_config():
@@ -493,21 +564,40 @@ class ControlPanel(ttk.Window):
         cmd = [
             sys.executable,
             str(MAIN_ENTRY),
-            *scanner_flags(Config.settings.enable_sync),
+            *scanner_flags(Config.settings.update_data_on_start),
         ]
         self._start_process("Scanner", cmd, tool_key=None, kind="scanner")
+
+    def _toggle_pause(self) -> None:
+        """Pause or resume the running scanner (F5 while running)."""
+        if not self._processes.running or self._running_kind != "scanner":
+            return
+        command = RESUME_COMMAND if self._paused else PAUSE_COMMAND
+        if not self._processes.send(command):
+            self._append_log("Could not send the pause command.", "warn")
+            return
+        self._paused = not self._paused
+        self._run_strip.set_paused(self._paused)
+        self._append_log(
+            (
+                f"Paused - {HotkeySettings.load().pause} or Resume continues."
+                if self._paused
+                else "Resumed."
+            ),
+            "warn" if self._paused else "ok",
+        )
 
     def _run_tool(self) -> None:
         if self._busy():
             return
-        if self.tools_tab.current is None:  # first run from the tool page
+        if self.tools_tab.current is None:
             self.tools_tab.show(self._remembered_tool or TOOLS[0].key)
             self._remembered_tool = None
         tool = self.tools_tab.tool
         page = self.tools_tab.page()
         if problem := page.validate():
             page.tkraise()
-            self._tabs.select(TAB_TOOLS)
+            self._nav.select(TAB_TOOLS)
             self._append_log(f"{tool.label}: {problem}", "error")
             show_error(self, f"{tool.label} - invalid argument", problem)
             return
@@ -527,54 +617,55 @@ class ControlPanel(ttk.Window):
         self._start_process(tool.label, page.command(), tool_key=tool.key, kind="tool")
 
     def _log_scanner_settings(self) -> None:
-        """The pre-launch report launch.py prints. capture() keeps styling
-        codes on a real terminal, so they are stripped before logging."""
-        from src.utils.cli import cli as cli_module  # heavy; only needed here
-
-        try:
-            with cli_module.console.capture() as capture:
-                cli_module.print_settings(Config.settings)
-            self._append_log(
-                ANSI_ESCAPE_RE.sub("", capture.get()).rstrip("\n"), "report"
-            )
-        except Exception as exc:  # noqa: BLE001 - reporting must never block a run
-            self._append_log(f"Could not render settings summary: {exc}", "warn")
+        """One-line summary of the settings this run will use."""
+        settings = Config.settings
+        enabled = load_screens_from_config()
+        count = len(enabled or DEFAULT_SCREENS)
+        self._append_log(
+            f"Scanner: {platform_short(settings.target_platform.value)} · "
+            f"{count}/{len(SELECTABLE_SCREENS)} screens · "
+            f"wait {settings.wait_multiplier:.2f}x · "
+            f"nav {settings.wait_screen_nav_multiplier:.2f}x · "
+            f"data update {'on' if settings.update_data_on_start else 'off'}",
+            "report",
+        )
 
     def _start_process(
         self, label: str, cmd: list[str], tool_key: str | None, *, kind: str
     ) -> None:
         Path_Config.ensure_directories()
-        if not self._processes.start(label, cmd):
+        if not self._processes.start(label, cmd, interactive=kind == "scanner"):
             return
         if self._log_state == LOG_COLLAPSED:
-            # The output of the run the user just started is what they want to
-            # see; they can collapse it again at any time.
             self._set_log_state(LOG_EXPANDED)
         self._run_started = time.time()
         self._running_tool = tool_key
         self._running_kind = kind
+        self._paused = False
         self.status_bar.set_progress("")
         self.status_bar.set_command(_command_label(cmd))
         self._set_running(True)
         self._tick(label)
 
     def _set_running(self, running: bool) -> None:
-        self._run_strip.set_running(running)
+        self._run_strip.set_running(running, pausable=self._running_kind == "scanner")
         self.tools_tab.set_running(running)
 
     def _tick(self, label: str) -> None:
-        """Live ``● Running: <label> (elapsed)`` in the status bar and title."""
+        """Live ``● Running`` / ``⏸ Paused`` in the status bar and title."""
         if not self._processes.running:
             return
         elapsed = format_duration(time.time() - self._run_started)
-        self.status_bar.set_state(f"● Running: {label} ({elapsed})", "warning")
-        self.title(f"● {label} {elapsed} — {WINDOW_TITLE}")
+        marker = "⏸ Paused" if self._paused else "● Running"
+        self.status_bar.set_state(f"{marker}: {label} ({elapsed})", "warning")
+        self.title(f"{marker} {label} {elapsed} — {WINDOW_TITLE}")
         self._elapsed_job = self.after(1000, self._tick, label)
 
     def _on_process_finished(self, text: str, tag: str) -> None:
         if self._elapsed_job is not None:
             self.after_cancel(self._elapsed_job)
             self._elapsed_job = None
+        self._paused = False
         self._set_running(False)
         self.status_bar.set_progress("")
         self._refresh_title()
@@ -583,14 +674,15 @@ class ControlPanel(ttk.Window):
         tool_key, self._running_tool = self._running_tool, None
         kind, self._running_kind = self._running_kind, None
         if tool_key is not None:
-            self.tools_tab.page(tool_key).set_last_run(text, tag)
+            page = self.tools_tab.page(tool_key)
+            page.set_last_run(text, tag)
+            page.refresh_files()
         elif kind == "scanner" and tag == "ok":
-            # A successful scan: open the Data tab on what it produced (the
-            # page is created here if this session never opened it).
+            self.overview_page.refresh()
             self._ensure_data_page(load_initial=False).on_scan_completed(
                 self._run_started
             )
-        if self.focus_displayof() is None:  # long scans: nudge if in the background
+        if self.focus_displayof() is None:
             self.bell()
 
     # ------------------------------------------------------------------
@@ -601,15 +693,13 @@ class ControlPanel(ttk.Window):
         self._refresh_title()
 
     def _on_data_file_changed(self) -> None:
-        """Keep the tool pages' "open in the Data tab" marker in step."""
         tools = getattr(self, "tools_tab", None)
         if tools is not None:
             tools.refresh_files()
 
     def _open_in_data(self, path: Path) -> None:
-        """Open ``path`` in the Data tab (used by the Tools tab's file rows)."""
         if self._ensure_data_page().open_path(path):
-            self._tabs.select(TAB_DATA)
+            self._nav.select(TAB_DATA)
 
     def _refresh_title(self) -> None:
         if self._processes.running:
@@ -621,12 +711,11 @@ class ControlPanel(ttk.Window):
     def _save_data(self) -> None:
         if self.data_page is None or not self.data_page.has_unsaved_edits():
             return
-        self._tabs.select(TAB_DATA)
+        self._nav.select(TAB_DATA)
         self.data_page.save()
 
     def _focus_search(self) -> None:
-        """Ctrl+F: jump to the Data tab's search box."""
-        self._tabs.select(TAB_DATA)
+        self._nav.select(TAB_DATA)
         self._ensure_data_page().focus_search()
 
     # ------------------------------------------------------------------
@@ -665,75 +754,68 @@ class ControlPanel(ttk.Window):
         threading.Thread(target=work, daemon=True).start()
 
     def _check_dependencies(self) -> None:
-        """Mirror launch.py's check, reporting into the log (a GUI has no
-        stdin to answer a prompt)."""
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-
-        def work() -> None:
+        missing: list[str] = []
+        for name in ("cv2", "rapidocr"):
             try:
-                result = subprocess.run(
-                    [sys.executable, "-c", "import cv2, rapidocr"],
-                    check=False,
-                    cwd=str(Path_Config.PROJECT_ROOT),
-                    capture_output=True,
-                    text=True,
-                    creationflags=flags,
-                )
-            except OSError as exc:
-                self._queue_log(f"Dependency check failed: {exc}", "warn")
-                return
-            if result.returncode == 0:
-                self._queue_log("Dependencies OK (rapidocr, cv2).", "ok")
-            else:
-                self._queue_log(
-                    "Missing dependencies (rapidocr / cv2). Run "
-                    "`pip install -r requirements.txt` before scanning.",
-                    "error",
-                )
-
-        threading.Thread(target=work, daemon=True).start()
+                if importlib.util.find_spec(name) is None:
+                    missing.append(name)
+            except (ImportError, ValueError):
+                missing.append(name)
+        if missing:
+            self._append_log(
+                f"Missing dependencies ({', '.join(missing)}). Run "
+                "`pip install -r requirements.txt` before scanning.",
+                "error",
+            )
+        else:
+            self._append_log("Dependencies OK (rapidocr, cv2).", "ok")
 
     def _start_hotkey_listener(self) -> None:
-        """Global F2 (works while the game window has focus), like launch.py."""
+        if self._hotkey_listener is not None:
+            self._hotkey_listener.stop()
+            self._hotkey_listener = None
+
         if keyboard is None:
             self._append_log(
-                "pynput unavailable - F2 is disabled here, use the Stop button.", "warn"
+                "pynput unavailable - the hotkeys are disabled here, use the buttons.",
+                "warn",
             )
             return
 
-        def on_press(key) -> None:
-            if key == keyboard.Key.f2:
-                self._post(self._processes.stop)
+        hotkeys = HotkeySettings.load()
+        key_actions = {
+            pynput_hotkey(hotkeys.stop): lambda: self._post(self._processes.stop),
+            pynput_hotkey(hotkeys.pause): lambda: self._post(self._toggle_pause),
+        }
 
         try:
-            self._hotkey_listener = keyboard.Listener(on_press=on_press)
+            self._hotkey_listener = keyboard.GlobalHotKeys(key_actions)
             self._hotkey_listener.start()
         except Exception as exc:  # noqa: BLE001 - hook may be blocked by the OS
             self._hotkey_listener = None
-            self._append_log(f"Could not start the F2 hook ({exc}).", "warn")
+            self._append_log(f"Could not start the hotkey hook ({exc}).", "warn")
             return
-        self._append_log(
-            "The global F2 hook is active and stops a running command from any window.",
-            "dim",
-        )
+        if not self._hotkey_hint_shown:
+            self._hotkey_hint_shown = True
+            self._append_log(
+                f"The global {hotkeys.stop} (stop) and "
+                f"{hotkeys.pause} (pause/resume while running) hooks are active.",
+                "dim",
+            )
 
     # ------------------------------------------------------------------
     # Log plumbing
     # ------------------------------------------------------------------
     def _queue_log(self, text: str, tag: str = "info") -> None:
-        """Thread-safe: hand one (text, tag) item to the Tk main loop."""
         self._log_queue.put((text, tag))
 
     def _post(self, action) -> None:
-        """Thread-safe: run ``action()`` on the Tk main loop."""
         self._log_queue.put((action, CONTROL_TAG))
 
     def _append_log(self, text: str, tag: str = "info") -> None:
         self.log_panel.append(text, tag)
 
     def _poll_queue(self) -> None:
-        """Drain the queue in one batch: a single log update for all the lines,
-        and only the newest progress frame (older ones are already stale)."""
         logs: list[tuple[str, str]] = []
         progress: str | None = None
         handled = 0
@@ -756,7 +838,7 @@ class ControlPanel(ttk.Window):
                 elif tag != CONTROL_TAG:
                     logs.append((text, tag))
                 else:
-                    flush()  # control actions see everything that came before them
+                    flush()
                     self._run_control(text)
         except queue.Empty:
             pass
@@ -769,13 +851,12 @@ class ControlPanel(ttk.Window):
                 if handled >= MAX_ITEMS_PER_POLL
                 else (POLL_IDLE_MS if not handled else 60)
             )
-            # Tracked so _on_close can cancel it (avoids "invalid command name").
             self._poll_job = self.after(delay, self._poll_queue)
 
     def _run_control(self, message) -> None:
         if callable(message):
             message()
-        elif message.startswith("__done__"):  # the process manager's finish message
+        elif message.startswith("__done__"):
             done = json.loads(message.removeprefix("__done__"))
             self._on_process_finished(done["text"], done["tag"])
 
@@ -787,7 +868,6 @@ class ControlPanel(ttk.Window):
     # Log pane layout
     # ------------------------------------------------------------------
     def _toggle_log(self, state: str) -> None:
-        """Header buttons: enter ``state``, or return to expanded if already in it."""
         self._set_log_state(LOG_EXPANDED if self._log_state == state else state)
 
     def _set_log_state(self, state: str) -> None:
@@ -797,19 +877,16 @@ class ControlPanel(ttk.Window):
         self._apply_log_layout()
 
     def _apply_log_layout(self) -> None:
-        """Put the paned window into the current log state."""
         has_main = str(self._main) in self._panes.panes()
         if self._log_state == LOG_MAXIMIZED:
             if has_main:
-                self._panes.forget(self._main)  # the log becomes the only pane
+                self._panes.forget(self._main)
         elif not has_main:
             self._panes.insert(0, self._main, weight=3)
         self.log_panel.set_collapsed(self._log_state == LOG_COLLAPSED)
         self._place_sash()
 
     def _place_sash(self, attempts: int = 10) -> None:
-        """Set the split; Tk ignores a sash set before the panes have a size,
-        so retry until the window has been laid out."""
         if self._log_state == LOG_MAXIMIZED:
             return
         self.update_idletasks()
@@ -825,7 +902,6 @@ class ControlPanel(ttk.Window):
         self._panes.sashpos(0, height - log_height)
 
     def _current_log_height(self) -> int | None:
-        """Height of the log pane right now (the saved one if not measurable)."""
         height = self._panes.winfo_height()
         if height > 1 and len(self._panes.panes()) == 2:
             return height - self._panes.sashpos(0)
@@ -839,15 +915,12 @@ class ControlPanel(ttk.Window):
         if self._log_state == LOG_EXPANDED:
             self._log_height = self._current_log_height()
         data: dict[str, object] = {
-            # Size only: the window always opens centered, so the position is
-            # deliberately not remembered.
             "geometry": self.geometry().split("+", 1)[0],
             "tab": self._tab,
             "tool": self.tools_tab.current or self._remembered_tool,
             "log_state": self._log_state,
             "theme": "dark" if self._dark else "light",
         }
-        # Only a split keeping both panes usable is worth saving.
         height = self._panes.winfo_height()
         if (
             isinstance(self._log_height, int)
@@ -857,6 +930,12 @@ class ControlPanel(ttk.Window):
         active = self._active_data_path()
         if active is not None:
             data["data_file"] = str(active)
+        if self.data_page is not None:
+            data.update(self.data_page.preferences())
+        else:
+            for key in ("data_view_mode", "data_hide_empty", "data_inspector_width"):
+                if key in self._saved:
+                    data[key] = self._saved[key]
         window_state.save(data)
 
     def _restore_window_state(self) -> None:
@@ -874,21 +953,19 @@ class ControlPanel(ttk.Window):
                 self.geometry(centered)
 
         if isinstance(data.get("tool"), str):
-            # Remembered, not shown: the Tools tab builds the page on first use.
             self._remembered_tool = data["tool"]
         remembered = data.get("data_file")
         self._initial_data_file = (
             Path(remembered) if isinstance(remembered, str) and remembered else None
         )
         if data.get("tab") in (TAB_SCANNER, TAB_DATA, TAB_TOOLS):
-            # Selecting the Data tab creates it (and loads _initial_data_file).
-            self._tabs.select(data["tab"])
+            self._nav.select(data["tab"])
 
         state = data.get("log_state")
         self._log_state = (
             state
             if state in (LOG_EXPANDED, LOG_MAXIMIZED, LOG_COLLAPSED)
-            else LOG_EXPANDED
+            else LOG_COLLAPSED
         )
         split = data.get("split")
         self._log_height = split if isinstance(split, int) else None

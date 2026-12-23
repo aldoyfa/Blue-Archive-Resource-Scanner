@@ -7,14 +7,16 @@ silhouette still fall back to the text that read the tier number.
 """
 
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 
+from src.core.image import crop_image
 from src.core.paths import Path_Config
-from src.utils.data.io import read_json_or
+from src.utils.data.game_tables import read_table
 from src.utils.data.text_matcher import closest_key, find_closest
-from src.utils.matching.artwork import icon_artwork, load_artwork
-from src.utils.matching.template import best_match, crop_region, scales_around
+from src.utils.matching.artwork import icon_artwork
+from src.utils.matching.identifier import best_artwork
 
 # Artwork pixels per script pixel, relative to the session's UI scale.
 ICON_SCALE = 0.42
@@ -25,10 +27,10 @@ MIN_MARGIN = 0.01
 # How well the OCR name must match a database name to be trusted.
 NAME_THRESHOLD = 0.6
 
-_KINDS = {
-    "item": ("items_processed", "ITEM"),
-    "equipment": ("equipment_processed", "EQUIPMENT"),
-}
+_KINDS = {"item": "ITEM", "equipment": "EQUIPMENT"}
+
+# How many icons the quick first pass keeps for the full-scale re-rank.
+_SHORTLIST_SIZE = 10
 
 
 @dataclass(frozen=True)
@@ -46,12 +48,13 @@ class IconMatch:
     from_name: bool = False
 
 
-def _rows(kind: str) -> list[dict]:
-    attr = {
-        "item": Path_Config.items_processed,
-        "equipment": Path_Config.equipment_processed,
+def _rows(kind: str) -> tuple[dict, ...]:
+    """Icons of one collection (re-read when the data file changes)."""
+    path = {
+        "item": Path_Config.items_data,
+        "equipment": Path_Config.equipment_data,
     }[kind]
-    return [row for row in read_json_or(attr, []) if row.get("icon")]
+    return tuple(row for row in read_table(path) if row.get("icon"))
 
 
 def name_for_icon(kind: str, icon: str) -> str | None:
@@ -62,7 +65,7 @@ def name_for_icon(kind: str, icon: str) -> str | None:
     return None
 
 
-def _is_extra_item(name: str | None, rows: list[dict]) -> bool:
+def _is_extra_item(name: str | None, rows: tuple[dict, ...]) -> bool:
     """Whether OCR read an item that only the extra dataset knows.
 
     Those have no row to match against, so the picture or the lenient name
@@ -74,26 +77,12 @@ def _is_extra_item(name: str | None, rows: list[dict]) -> bool:
     known = {row["name"] for row in rows if row.get("name")}
     extra = {
         row["name"]
-        for row in read_json_or(Path_Config.items_extra, [])
+        for row in read_table(Path_Config.items_extra)
         if row.get("name")
     }
     # Known names go first, so they win a tie.
     match = find_closest(name, [*known, *(extra - known)])
     return match is not None and match not in known
-
-
-def _rank(roi: np.ndarray, icons: list[str], kind: str, scales: list[float]):
-    """``(score, icon)`` per matching artwork, best first."""
-    scored: list[tuple[float, str]] = []
-    for icon in icons:
-        artwork = load_artwork(icon_artwork(kind, icon))
-        if artwork is None:
-            continue
-        match = best_match(roi, artwork[0], artwork[1], scales)
-        if match.found:
-            scored.append((match.score, icon))
-    scored.sort(reverse=True)
-    return scored
 
 
 def identify_icon(
@@ -108,9 +97,9 @@ def identify_icon(
 ) -> IconMatch | None:
     """Match the detail-panel icon in ``image``.
 
-    ``kind`` selects the icon collection (``item`` or ``equipment``). The
-    picture is tried first; ``name`` is the OCR hint used only when it is not
-    confident. Returns None when neither can decide, or when the name belongs
+    ``kind`` selects the icon collection (``item`` or ``equipment``). ``name``
+    is the OCR text: an exact, unique database name decides at once. Otherwise
+    the picture is tried, then the closest name. Returns None when neither can decide, or when the name belongs
     to an item of the extra dataset.
     """
     if image is None or not hasattr(image, "shape") or kind not in _KINDS:
@@ -123,30 +112,42 @@ def identify_icon(
         return None  # the OCR name identifies it
     names_by_icon = {row["icon"]: row.get("name") for row in rows}
 
-    region_name = _KINDS[kind][1]
+    # Many icons look alike once scaled down: "Sports Gloves" scored 0.905 while
+    # an unrelated "Heat Pack" got 0.933. Text that is exactly one database name
+    # is the stronger evidence.
+    if name:
+        exact = [row["icon"] for row in rows if row.get("name") == name]
+        if len(exact) == 1:
+            return IconMatch(exact[0], name, score=0.0, margin=0.0, from_name=True)
+
+    region_name = _KINDS[kind]
     region = getattr(space.locations.SearchPattern, region_name).ICON
-    roi = crop_region(image, region, space.transform)
+    roi = crop_image(image, region, space.transform)
     if roi.size == 0:
         return None
 
-    scales = scales_around(space.transform.scale * ICON_SCALE, SCALE_SPAN, SCALE_STEP)
-
-    scored = _rank(roi, [row["icon"] for row in rows], kind, scales)
-    if scored:
-        best_score, best_icon = scored[0]
-        runner_up = scored[1][0] if len(scored) > 1 else 0.0
-        if best_score >= threshold and best_score - runner_up >= margin:
-            return IconMatch(
-                icon=best_icon,
-                name=names_by_icon.get(best_icon),
-                score=best_score,
-                margin=best_score - runner_up,
-            )
-
-    # The picture was not sure enough: let the OCR name decide.
     icons_by_name: dict[str, list[str]] = {}
     for row in rows:
         icons_by_name.setdefault(row.get("name") or "", []).append(row["icon"])
+
+    found = best_artwork(
+        roi,
+        [row["icon"] for row in rows],
+        partial(icon_artwork, kind),
+        space.transform.scale * ICON_SCALE,
+        span=SCALE_SPAN,
+        step=SCALE_STEP,
+        shortlist=_SHORTLIST_SIZE,
+    )
+    if found is not None and found.score >= threshold and found.margin >= margin:
+        return IconMatch(
+            icon=found.key,
+            name=names_by_icon.get(found.key),
+            score=found.score,
+            margin=found.margin,
+        )
+
+    # The picture was not sure enough: let the OCR name decide.
     icons = closest_key(name, icons_by_name, name_threshold)
     if icons:
         icon = icons[0]

@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 
+from src.core.run_control import send_command
+
 # Reserved log tag for control messages (see gui.app._handle_log_item).
 CONTROL_TAG = "__control__"
 
@@ -285,8 +287,13 @@ class ProcessManager:
     def running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    def start(self, label: str, cmd: list[str]) -> bool:
-        """Start ``cmd``; returns False (logging why) when nothing was started."""
+    def start(self, label: str, cmd: list[str], *, interactive: bool = False) -> bool:
+        """Start ``cmd``; returns False (logging why) when nothing was started.
+
+        ``interactive`` gives the child a stdin pipe (for ``send``); without
+        it the child gets no input at all, so one that reads stdin sees EOF
+        instead of blocking.
+        """
         if self.running:
             self._emit(
                 f"{self._label} is still running - stop it before starting a new command.",
@@ -301,7 +308,7 @@ class ProcessManager:
             self._process = subprocess.Popen(
                 cmd,
                 cwd=str(_project_root()),
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -321,6 +328,14 @@ class ProcessManager:
         self._user_stopped = False
         threading.Thread(target=self._pump, args=(self._process,), daemon=True).start()
         return True
+
+    def send(self, command: str) -> bool:
+        """Write one command line to the running child's input.
+
+        The scanner listens there for ``pause`` / ``resume``
+        (see ``src/core/run_control.py``). False when nothing is running.
+        """
+        return send_command(self._process, command)
 
     def stop(self, *, user_initiated: bool = True) -> None:
         """Terminate the child, escalating to kill() after a grace period."""
@@ -392,6 +407,11 @@ class ProcessManager:
         finally:
             self._cancel_kill_timer()
             code = process.wait()
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except (OSError, ValueError):
+                    pass
             self._process = None
             text, tag = outcome(
                 self._label, code, self._user_stopped, time.time() - self._started

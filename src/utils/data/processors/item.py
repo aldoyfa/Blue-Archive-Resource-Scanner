@@ -11,9 +11,9 @@ logger = get_logger("processors")
 class ItemProcessor(BaseProcessor):
     def __init__(self):
         self.dataclass = Item
-        self.processed_file = Path_Config.items_processed
+        self.data_file = Path_Config.items_data
         self.owned_file = Path_Config.scanned_counts
-        self.output_file = Path_Config.final_items
+        self.output_file = Path_Config.items_processed
 
     def map_data(self, items: list[Item], name_map: dict) -> dict:
         """``{item id: count}``.
@@ -40,7 +40,7 @@ class ItemProcessor(BaseProcessor):
     @staticmethod
     def _report_unknown(name_map: dict, items: list[Item]) -> None:
         """Log scanned names no dataset knows, so they do not vanish silently."""
-        equipment = read_json_or(Path_Config.equipment_processed, [])
+        equipment = read_json_or(Path_Config.equipment_data, [])
         known = [item.name for item in items] + [row["name"] for row in equipment]
         matched = set(assign_names(name_map, known).values())
         unknown = [f"{n} x{c}" for n, c in name_map.items() if n not in matched]

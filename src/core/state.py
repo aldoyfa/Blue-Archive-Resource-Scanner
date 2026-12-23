@@ -2,7 +2,6 @@ import os
 import time
 from enum import Enum, auto
 
-from rich.console import Console
 from rich.progress import (
     BarColumn,
     Progress,
@@ -23,10 +22,10 @@ from src.constant import (
 )
 from src.core.config import Config
 from src.core.navigator import ScreenNavigator
-from src.core.paths import Path_Config
+from src.core.run_control import run_control
 from src.locations.space import ScriptSpace
 from src.utils.data.io import read_json_or
-from src.utils.log import get_logger, setup_logging
+from src.utils.log import get_console, get_logger, setup_logging
 from src.utils.wait_utils import wait
 
 
@@ -53,7 +52,9 @@ class ScreenState:
     ):
         self.navigator = navigator
         self.space = space
-        self.console = Console()
+        # One Console with the log handler, so the Progress bar and log lines
+        # never draw over each other.
+        self.console = get_console()
         self.config = self._load_config(
             config_path or os.path.join("config", "screen_config.json")
         )
@@ -146,9 +147,7 @@ class ScreenState:
 
             # If current screen is enabled in config, set as target immediately
             if detected is not None and detected in self.config:
-                self.logger.info(
-                    f"Starting from current screen: {detected}"
-                )
+                self.logger.info(f"Starting from current screen: {detected}")
                 self.target_screen = detected
                 progress.update(
                     task_id, description=f"[cyan]Targeting:[/cyan] {self.target_screen}"
@@ -181,9 +180,7 @@ class ScreenState:
 
             try:
                 if self._already_at_target(spec):
-                    self.logger.info(
-                        f"Already on {spec.screen}. Skipping navigation."
-                    )
+                    self.logger.info(f"Already on {spec.screen}. Skipping navigation.")
                     if spec.home_screen:
                         self.navigator.ensure_menu_state(should_open=False)
                     return NavState.PROCESSING
@@ -208,9 +205,7 @@ class ScreenState:
 
                 return NavState.PROCESSING
             except Exception as e:  # noqa: BLE001
-                self.logger.error(
-                    f"Error: Abandoning {self.target_screen} - {e!s}"
-                )
+                self.logger.error(f"Error: Abandoning {self.target_screen} - {e!s}")
                 self.attempted.add(self.target_screen)
                 progress.advance(task_id)
                 # Ensure we return home to clear any stuck menus before trying the next screen
@@ -231,9 +226,7 @@ class ScreenState:
                 # Nothing to read on the list screen itself: enter the
                 # sub-screen. The container only counts as read once that
                 # sub-screen has actually been scanned.
-                self.logger.info(
-                    f"Reached {spec.screen} List. Entering detail view..."
-                )
+                self.logger.info(f"Reached {spec.screen} List. Entering detail view...")
                 res = self.navigator.navigate_to_target(
                     self.config[children[0]].menu_location, in_menu_tab=False
                 )
@@ -290,6 +283,7 @@ class ScreenState:
             task_id = progress.add_task("[cyan]Initializing...", total=len(self.config))
 
             while self.current_state not in (NavState.COMPLETED, NavState.FAILED):
+                run_control.check()  # a pause holds the loop here
                 self.current_state = self._transition(progress, task_id)
                 time.sleep(0.1)  # Yield slightly to avoid tight loops
 

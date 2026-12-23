@@ -45,7 +45,7 @@ def test_item_matching(path_config):
     owned_data = {"High Purity Wolfegg Steel": 2}
 
     # Write test files
-    with open(path_config.items_processed, "w") as f:
+    with open(path_config.items_data, "w") as f:
         json.dump(items_data, f)
 
     with open(path_config.scanned_counts, "w") as f:
@@ -74,7 +74,7 @@ def _item(item_id, name, category="Material"):
 
 
 def _process(path_config, items, owned, extra=()):
-    path_config.items_processed.write_text(json.dumps(items))
+    path_config.items_data.write_text(json.dumps(items))
     path_config.items_extra.write_text(json.dumps(list(extra)))
     path_config.scanned_counts.write_text(json.dumps(owned))
     processor = ItemProcessor()
@@ -104,3 +104,19 @@ def test_extra_items_are_reported_only_when_scanned(path_config):
         extra,
     )
     assert result == {"7": 0, "5000": 1, "10004": 60}
+
+
+def test_only_names_in_no_dataset_are_reported_unknown(path_config, monkeypatch):
+    from src.utils.data.processors import item as item_module
+
+    warnings = []
+    monkeypatch.setattr(item_module.logger, "warning", warnings.append)
+    path_config.equipment_data.write_text(json.dumps([{"name": "Sports Gloves"}]))
+    _process(
+        path_config,
+        [_item(7, "Total Assault Coin", "Coin")],
+        {"Total Assault Coin": 1, "Sports Gloves": 154, "Mystery Box": 2},
+    )
+    assert len(warnings) == 1
+    assert "Mystery Box x2" in warnings[0]
+    assert "Sports Gloves" not in warnings[0]

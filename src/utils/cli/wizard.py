@@ -6,8 +6,9 @@ from rich.prompt import Confirm, FloatPrompt, IntPrompt
 
 from src.constant import USER_FACING_SCREENS, Screen
 from src.core.config import AppSettings, TargetPlatform
-from src.utils.cli.cli import ask_for_device, choose, console, header
+from src.utils.cli.cli import ask, ask_for_device, choose, console, header
 from src.utils.cli.config_utils import load_screens_from_config
+from src.utils.hotkeys import HotkeySettings, normalize_hotkey
 
 
 def check_dependencies():
@@ -27,7 +28,19 @@ def check_dependencies():
             sys.exit(1)
 
 
-def run_wizard(previous: AppSettings) -> tuple[dict[str, Any], list[Screen]]:
+def _ask_hotkey(prompt: str, default: str) -> str:
+    """Ask until the answer parses as a hotkey (see src/utils/hotkeys.py)."""
+    while True:
+        raw = ask(f"{prompt} (e.g. F2 or Ctrl+P)", default=default)
+        hotkey = normalize_hotkey(raw)
+        if hotkey is not None:
+            return hotkey
+        console.print("[red]Not a valid hotkey - try F2, P or Ctrl+P.[/red]")
+
+
+def run_wizard(
+    previous: AppSettings,
+) -> tuple[dict[str, Any], list[Screen], HotkeySettings]:
     header("Step 1 - Setup")
 
     # Desktop mode has Windows and Linux (Hyprland) backends; macOS uses ADB.
@@ -110,10 +123,23 @@ def run_wizard(previous: AppSettings) -> tuple[dict[str, Any], list[Screen]]:
     )
 
     header("Step 4 - Network")
-    enable_sync = Confirm.ask(
-        "Enable online data sync? (Download the latest community-maintained data.)",
-        default=previous.enable_sync,
+    update_data_on_start = Confirm.ask(
+        "Update the data on start? (Download the latest community-maintained data.)",
+        default=previous.update_data_on_start,
     )
+
+    header("Step 5 - Hotkeys")
+    console.print(
+        "[dim]Global keys - they work even while the game window is focused.[/dim]"
+    )
+    saved_hotkeys = HotkeySettings.load()
+    stop_hotkey = _ask_hotkey("Stop hotkey", saved_hotkeys.stop)
+    while True:
+        pause_hotkey = _ask_hotkey("Pause / resume hotkey", saved_hotkeys.pause)
+        if pause_hotkey != stop_hotkey:
+            break
+        console.print("[red]The pause key must differ from the stop key.[/red]")
+    hotkeys = HotkeySettings(stop=stop_hotkey, pause=pause_hotkey)
 
     # Only what the wizard asked about: the caller merges this change set
     # onto the previous settings so untouched options survive.
@@ -123,7 +149,7 @@ def run_wizard(previous: AppSettings) -> tuple[dict[str, Any], list[Screen]]:
         "adb_retries": adb_retries,
         "wait_multiplier": wait_mult,
         "wait_screen_nav_multiplier": wait_screen_nav_multiplier,
-        "enable_sync": enable_sync,
+        "update_data_on_start": update_data_on_start,
     }
 
-    return updates, chosen
+    return updates, chosen, hotkeys

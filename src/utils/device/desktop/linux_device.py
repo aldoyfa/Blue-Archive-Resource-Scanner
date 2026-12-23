@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from src.core.area import Region, Size
+from src.core.run_control import run_control
 from src.core.script_transform import ScriptTransform
 from src.utils.device.interfaces import DeviceController
 from src.utils.log import get_logger
@@ -41,7 +42,9 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 
 def _dispatch(lua: str, legacy: list[str]) -> None:
     """Hyprland >= 0.55 takes Lua dispatch expressions; older versions the legacy form."""
-    r = subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, env=_env())
+    r = subprocess.run(
+        ["hyprctl", "dispatch", lua], check=False, capture_output=True, env=_env()
+    )
     if r.returncode == 0 and b"error" not in r.stdout.lower():
         return
     _run(["hyprctl", "dispatch", *legacy])
@@ -99,19 +102,29 @@ class LinuxDesktopDevice(DeviceController):
     def __init__(self, window_name: str = "Blue Archive"):
         self.wm = LinuxWindowManager(window_name)
         self._transform: ScriptTransform | None = None
+        self._size: tuple[int, int] | None = None
 
     @property
     def transform(self) -> ScriptTransform:
         if self._transform is None:
             raise RuntimeError("LinuxDesktopDevice is not connected: call connect() first")
+        # Asked every time: the mapping follows the window when it is resized.
+        return self._refresh_transform()
+
+    def _refresh_transform(self) -> ScriptTransform:
+        client = self.wm.get_client_region()
+        size = (client.width, client.height)
+        if self._transform is None or size != self._size:
+            self._transform = ScriptTransform.for_screen(Size(*size))
+            self._size = size
         return self._transform
 
     def connect(self, _retries=0):
-        client = self.wm.get_client_region()
-        self._transform = ScriptTransform.for_screen(Size(client.width, client.height))
+        self._refresh_transform()
         return True
 
     def capture_screenshot(self):
+        run_control.check()
         return self.wm.get_screenshot()
 
     @staticmethod
@@ -140,11 +153,13 @@ class LinuxDesktopDevice(DeviceController):
         return c.x + dx, c.y + dy
 
     def tap(self, x, y, _duration_ms=100):
+        run_control.check()
         self._move(*self._to_screen(x, y))
         self._button(_LEFT_CLICK)
         return True
 
     def swipe(self, x1, y1, x2, y2, duration_ms=500):
+        run_control.check()
         sx, sy = self._to_screen(x1, y1)
         ex, ey = self._to_screen(x2, y2)
         # Warping the cursor (hyprctl) sends no motion events, and Unity ignores a

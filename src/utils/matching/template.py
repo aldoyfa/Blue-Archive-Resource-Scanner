@@ -5,6 +5,7 @@ higher is better. Alpha masks are honoured with masked squared-difference
 matching (a transparent border must not vote on the background behind it).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import cv2
@@ -100,23 +101,33 @@ def best_match(
     return best
 
 
+def best_match_loaded(
+    roi: np.ndarray,
+    load: Callable[[float], tuple[np.ndarray, np.ndarray | None] | None],
+    scales: list[float] | tuple[float, ...],
+) -> TemplateMatch:
+    """Best match where ``load(scale)`` supplies the ``(template, mask)``.
+
+    Same result as :func:`best_match`, but the caller decides how a scaled
+    template is obtained - so it can be cached instead of resized for every
+    comparison.
+    """
+    best = TemplateMatch(-1.0, scales[0] if scales else 1.0, None, (0, 0))
+    for scale in scales:
+        loaded = load(scale)
+        if loaded is None:
+            continue
+        template, mask = loaded
+        score, location = match_template(roi, template, mask)
+        if score > best.score:
+            best = TemplateMatch(
+                score, scale, location, (template.shape[1], template.shape[0])
+            )
+    return best
+
+
 def scales_around(center: float, span: float, step: float) -> list[float]:
     """Scales in ``[center - span, center + span]``, clamped to positive values."""
     start = max(0.05, center - span)
     stop = center + span
     return [round(float(value), 4) for value in np.arange(start, stop + step / 2, step)]
-
-
-def crop_region(image: np.ndarray, region, transform) -> np.ndarray:
-    """Crop a script-space region out of a device-space image.
-
-    Kept here (instead of importing the OCR package) so the matchers stay a
-    self-contained utility; the arithmetic is the same as ``crop_image``.
-    """
-    device = transform.to_device_region(region)
-    height, width = image.shape[:2]
-    x1 = max(0, min(width, int(device.x)))
-    x2 = max(0, min(width, int(device.right)))
-    y1 = max(0, min(height, int(device.y)))
-    y2 = max(0, min(height, int(device.bottom)))
-    return image[y1:y2, x1:x2]

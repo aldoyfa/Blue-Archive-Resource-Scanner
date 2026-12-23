@@ -144,7 +144,7 @@ def test_identify_icon_matches_local_artwork(path_config):
     artwork[10:70, 10:90] = (40, 160, 220, 255)
     artwork[30:50, 40:60] = (255, 255, 255, 255)
     assert cv2.imwrite(str(icon_dir / f"{icon}.png"), artwork)
-    path_config.items_processed.write_text(
+    path_config.items_data.write_text(
         json.dumps([{"id": 1, "name": "Test Item", "icon": icon}]), encoding="utf-8"
     )
 
@@ -190,7 +190,7 @@ def _write_student_art(path_config, student_id: int, artwork: np.ndarray) -> Non
 
 
 def _students_db(path_config, rows: list[dict]) -> None:
-    path_config.students_processed.write_text(json.dumps(rows), encoding="utf-8")
+    path_config.students_data.write_text(json.dumps(rows), encoding="utf-8")
 
 
 def test_student_picture_wins_over_a_wrong_name(path_config):
@@ -218,6 +218,43 @@ def test_student_picture_wins_over_a_wrong_name(path_config):
     assert match is not None
     assert match.student_id == 10033
     assert not match.from_name
+
+
+def test_picture_contradicted_by_badges_is_not_trusted(path_config):
+    """A portrait match that disagrees with the badge colours is dropped."""
+    space = ScriptSpace.for_screen(Size(1280, 720))
+    artwork = _student_artwork()
+    _write_student_art(path_config, 10033, artwork)
+    _students_db(
+        path_config,
+        [
+            {
+                "id": 10033,
+                "name": "Wakamo",
+                "BulletType": "Mystic",
+                "ArmorType": "Light",
+            },
+            {
+                "id": 10010,
+                "name": "Shiroko",
+                "BulletType": "Explosive",
+                "ArmorType": "Heavy",
+            },
+        ],
+    )
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    _plant(
+        image,
+        space.locations.StudentSearchPattern.PORTRAIT,
+        artwork,
+        space.transform.scale * 1.2,
+    )
+    # The portrait is Wakamo's, but the badges show Shiroko's types.
+    _paint_badges(image, space, "Explosive", "Heavy")
+
+    match = identify_student(image, space, name="")
+
+    assert match.student_id is None
 
 
 def test_student_name_decides_when_picture_is_blank(path_config):
@@ -286,9 +323,38 @@ def test_combat_types_pick_between_students_with_the_same_name(path_config):
     assert (match.bullet_type, match.armor_type) == ("Piercing", "Heavy")
 
 
+def test_name_fallback_prefers_the_exact_name_over_a_lookalike(path_config):
+    """'Ayane' must not resolve to 'Akane' just because Akane's id is lower."""
+    space = ScriptSpace.for_screen(Size(1280, 720))
+    _students_db(
+        path_config,
+        [
+            {
+                "id": 13000,
+                "name": "Akane",
+                "BulletType": "Piercing",
+                "ArmorType": "Light",
+            },
+            {
+                "id": 23005,
+                "name": "Ayane",
+                "BulletType": "Piercing",
+                "ArmorType": "Light",
+            },
+        ],
+    )
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    _paint_badges(image, space, "Piercing", "Light")
+
+    match = identify_student(image, space, name="Ayane")
+
+    assert match.from_name
+    assert match.student_id == 23005
+
+
 def test_icon_name_decides_when_picture_is_blank(path_config):
     space = ScriptSpace.for_screen(Size(1280, 720))
-    path_config.items_processed.write_text(
+    path_config.items_data.write_text(
         json.dumps([{"id": 1, "name": "Test Item", "icon": "test_icon"}]),
         encoding="utf-8",
     )
@@ -305,7 +371,7 @@ def test_icon_name_decides_when_picture_is_blank(path_config):
 def test_grid_results_use_the_matched_icon_name(path_config, monkeypatch):
     from src.services.scanners import grids
 
-    path_config.equipment_processed.write_text(
+    path_config.equipment_data.write_text(
         json.dumps([{"id": 1, "name": "Canonical Name", "icon": "icon_x"}]),
         encoding="utf-8",
     )
@@ -317,7 +383,7 @@ def test_grid_results_use_the_matched_icon_name(path_config, monkeypatch):
         ],
     )
 
-    results = grids.process_ocr_results([object()], "Equipment", 1, space=None)
+    results = grids.ocr_captured_items([object()], "Equipment", 1, space=None)
 
     assert results == {"Canonical Name": 3}
 
@@ -326,7 +392,7 @@ def test_extra_item_is_not_renamed_to_a_lookalike(path_config):
     space = ScriptSpace.for_screen(Size(1280, 720))
     rows = [{"id": 1, "name": "Normal Tech Notes (Gehenna)", "icon": "known"}]
     extra = [{"id": 2, "name": "Normal Tech Notes Choice Box", "icon": "extra"}]
-    path_config.items_processed.write_text(json.dumps(rows), encoding="utf-8")
+    path_config.items_data.write_text(json.dumps(rows), encoding="utf-8")
     path_config.items_extra.write_text(json.dumps(extra), encoding="utf-8")
     image = np.zeros((720, 1280, 3), dtype=np.uint8)
 
@@ -356,3 +422,25 @@ def test_exact_name_beats_a_weak_picture_match(path_config, monkeypatch):
 
     assert match.student_id == 13011
     assert match.from_name
+
+
+def test_exact_item_name_beats_a_lookalike_picture(path_config, monkeypatch):
+    from src.utils.matching import items
+    from src.utils.matching.identifier import ArtworkMatch
+
+    space = ScriptSpace.for_screen(Size(1280, 720))
+    rows = [
+        {"id": 1, "name": "Sports Gloves", "icon": "gloves"},
+        {"id": 2, "name": "Heat Pack", "icon": "heat"},
+    ]
+    path_config.equipment_data.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setattr(
+        items, "best_artwork", lambda *_, **__: ArtworkMatch("heat", 0.933, 0.905, 0.5)
+    )
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    exact = identify_icon(image, space, "equipment", name="Sports Gloves")
+    unclear = identify_icon(image, space, "equipment", name="Sp0rts Glov")
+
+    assert exact is not None and exact.icon == "gloves"
+    assert unclear is not None and unclear.icon == "heat"

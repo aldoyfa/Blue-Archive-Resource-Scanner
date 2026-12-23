@@ -1,11 +1,11 @@
 """Read-only lookups into the game data the scanner keeps in ``assets/data``.
 
-The scanner's *final values* store bare keys - item IDs for items, a
+The scanner's *processed* files store bare keys - item IDs for items, a
 ``{category: {tier: quantity}}`` shape for equipment - which are meaningless to
 read. These helpers turn them back into the names, rarities and icon names the
 rest of the game data uses, so the Data tab can show something readable.
 
-Nothing is hardcoded: the tables are the same ``*_processed.json`` files the
+Nothing is hardcoded: the tables are the same ``*.json`` files the
 processors match their OCR against, loaded lazily and cached for the session.
 """
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from src.core.paths import Path_Config
-from src.utils.data.io import read_json
+from src.utils.data import game_tables
 
 # Equipment categories whose final-values key is *not* a tier.
 _ENHANCEMENT = "Exp"
@@ -22,7 +22,7 @@ _WEAPON_GROWTH = "WeaponExpGrowth"
 
 
 def item(item_id: object) -> dict | None:
-    """The processed entry for an item ID (``items_processed.json``)."""
+    """The processed entry for an item ID (``items.json``)."""
     key = _as_int(item_id)
     return _items().get(key) if key is not None else None
 
@@ -81,8 +81,8 @@ def equipment(category: object, key: object) -> dict | None:
 def _students_by_name() -> dict[str, dict]:
     return {
         str(entry["name"]).strip(): entry
-        for entry in _load(Path_Config.students_processed)
-        if isinstance(entry, dict) and entry.get("name")
+        for entry in game_tables.students()
+        if entry.get("name")
     }
 
 
@@ -94,13 +94,33 @@ def student_by_name(name: object) -> dict | None:
 
 
 def student(student_id: object) -> dict | None:
-    """The processed entry for a student ID (``students_processed.json``)."""
+    """The processed entry for a student ID (``students.json``)."""
     key = _as_int(student_id)
     return _students().get(key) if key is not None else None
 
 
+def students() -> list[dict]:
+    """All student entries from ``students.json`` (read-only)."""
+    return list(game_tables.students())
+
+
+def items() -> list[dict]:
+    """All item entries from ``items.json`` (read-only)."""
+    return list(_items().values())
+
+
+def equipment_list() -> list[dict]:
+    """All equipment entries from ``equipment.json`` (read-only)."""
+    return [entry for entries in _equipment().values() for entry in entries]
+
+
+def currencies() -> list[dict]:
+    """All currency entries from ``currency.json`` (read-only)."""
+    return list(_currencies().values())
+
+
 def reset_cache() -> None:
-    """Drop the cached tables (used by tests and after a data re-sync)."""
+    """Drop the cached tables (used by tests and after the data is updated)."""
     for loader in (
         _items,
         _students,
@@ -123,40 +143,26 @@ def _as_int(value: object) -> int | None:
 
 @lru_cache(maxsize=1)
 def _items() -> dict[int, dict]:
+    # The extra dataset first, so the community data wins on a shared id.
     return {
-        **_by_id(_load(Path_Config.items_extra)),
-        **_by_id(_load(Path_Config.items_processed)),
+        **game_tables.by_id(Path_Config.items_extra),
+        **game_tables.items_by_id(),
     }
 
 
 @lru_cache(maxsize=1)
 def _currencies() -> dict[int, dict]:
-    return _by_id(_load(Path_Config.currency_processed))
+    return game_tables.by_id(Path_Config.currency_data)
 
 
 @lru_cache(maxsize=1)
 def _students() -> dict[int, dict]:
-    return _by_id(_load(Path_Config.students_processed))
+    return game_tables.students_by_id()
 
 
 @lru_cache(maxsize=1)
 def _equipment() -> dict[str, list[dict]]:
     grouped: dict[str, list[dict]] = {}
-    for entry in _load(Path_Config.equipment_processed):
+    for entry in game_tables.equipment():
         grouped.setdefault(str(entry.get("category", "")), []).append(entry)
     return grouped
-
-
-def _load(path) -> list[dict]:
-    data = read_json(path)
-    return (
-        [entry for entry in data if isinstance(entry, dict)]
-        if isinstance(data, list)
-        else []
-    )
-
-
-def _by_id(entries: list[dict]) -> dict[int, dict]:
-    return {
-        key: entry for entry in entries if (key := _as_int(entry.get("id"))) is not None
-    }

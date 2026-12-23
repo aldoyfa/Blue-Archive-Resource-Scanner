@@ -8,16 +8,20 @@ from src.core.config import Config
 from src.core.paths import Path_Config
 from src.enums.extraction_mode import ExtractionMode
 from src.locations.space import ScriptSpace
-from src.services.workers import run_ocr, student_ocr_worker
+from src.services.ocr_batch import run_ocr
+from src.services.workers import student_ocr_worker
 from src.utils.data.io import write_json
 from src.utils.data.student_matching import index_students
 from src.utils.data.student_skill_helper import map_student_data_to_character
 from src.utils.device.interfaces import DeviceController
-from src.utils.matching import identify_student
-from src.utils.ocr.extract import extract_from_region
 from src.utils.log import get_logger
+from src.utils.matching import StudentMatch, identify_student
+from src.utils.ocr.extract import extract_from_region
 
 logger = get_logger("students")
+
+# OCR runs in slices while capturing, so a full roster is never held in memory.
+_OCR_CHUNK = 25
 
 
 def get_student_info(
@@ -27,9 +31,23 @@ def get_student_info(
 ) -> bool:
     # The key of the first student, used to notice that the list wrapped around.
     first_key: int | str | None = None
-    captured_images: list[np.ndarray] = []
+    # Each capture keeps the name text and picture match read for it, so the
+    # OCR pass does not have to read them again.
+    captures: list[tuple[np.ndarray, str, StudentMatch]] = []
+    captured_count = 0
+    results: list[dict] = []
 
-    for _ in range(MAX_STUDENT_CAPTURES):
+    def flush_captures() -> None:
+        """OCR the buffered captures and release them."""
+        if not captures:
+            return
+
+        try:
+            results.extend(ocr_captured_students(captures, ocr_workers, space))
+        finally:
+            captures.clear()
+
+    for captured_count in range(1, MAX_STUDENT_CAPTURES + 1):
         image = device.capture_screenshot()
         if image is None:
             logger.error("Failed to capture screenshot.")
@@ -62,18 +80,21 @@ def get_student_info(
             logger.info("Encountered the first student again. Ending capture loop.")
             break
 
-        captured_images.append(image)
+        captures.append((image, current_name, portrait))
+        if len(captures) >= _OCR_CHUNK:
+            flush_captures()
         logger.debug(
-            f"[dim]get_student_info: captured={len(captured_images)}, "
+            f"[dim]get_student_info: captured={captured_count}, "
             f"current_name={current_name!r}[/dim]"
         )
 
-        # Tap Next
+        # Tap Next and capture right away on the next pass: no wait for the
+        # profile to redraw, so a slow redraw can read the same student twice
+        # (the save step skips the repeat).
         next_button = space.locations.StudentInfo.BUTTONS.NEXT
         device.tap(int(next_button.x), int(next_button.y))
-        # wait(0.5) # ?? Do I need this?
 
-        if Config.settings.debug and len(captured_images) >= 5:
+        if Config.settings.debug and captured_count >= 5:
             logger.debug("get_student_info: debug mode, stopping early")
             break
     else:
@@ -83,7 +104,7 @@ def get_student_info(
             "first one again; the list may not wrap around, or names were unreadable."
         )
 
-    results = process_ocr_results(captured_images, ocr_workers, space)
+    flush_captures()
 
     if not results:
         logger.warning("⚠️ No student records extracted; keeping previous data.")
@@ -96,22 +117,52 @@ def get_student_info(
     )
 
     final_data: dict[str, list[dict]] = {"characters": []}
-    seen_keys: set[int | str] = set()
+    seen: dict[int | str, str] = {}
+    skipped = 0
 
-    for r in results:
+    for position, r in enumerate(results):
         name, current_data = map_student_data_to_character(r)
-        logger.debug(f"Mapped student {name!r}: {current_data}")
+        logger.debug(
+            f"Mapped student {name!r}: {current_data} "
+            f"[dim](id={r.get('id')!r}, score={r.get('match_score')}, "
+            f"from_name={r.get('match_from_name')}, ocr_name={r.get('ocr_name')!r})[/dim]"
+        )
         student_id = r.get("id")
         key: int | str = student_id if student_id is not None else name
-        if key in seen_keys:
-            # Skip only this record: the students after it are still valid.
-            logger.warning(f"Skipped a repeated record for {name} ({key})")
+        detail = (
+            f"capture #{position}, id={student_id!r}, "
+            f"ocr_name={r.get('ocr_name')!r}, score={r.get('match_score')}, "
+            f"from_name={r.get('match_from_name')}"
+        )
+
+        if key in seen:
+            if seen[key] == name:
+                # The same student captured twice - skip just this record.
+                skipped += 1
+                logger.warning(
+                    f"[yellow]Skipping repeated capture of {name!r} "
+                    f"({detail})[/yellow]"
+                )
+                continue
+            # Same id, different name: keep the student, drop the bad id so
+            # the name-based step downstream can still place them.
+            logger.warning(
+                f"[yellow]{name!r} was matched to the id of {seen[key]!r} "
+                f"({detail}); keeping it without an id[/yellow]"
+            )
+            final_data["characters"].append({"name": name, "current": current_data})
             continue
-        seen_keys.add(key)
+
+        seen[key] = name
         entry: dict = {"name": name, "current": current_data}
         if student_id is not None:
             entry["id"] = student_id
         final_data["characters"].append(entry)
+
+    if skipped:
+        logger.warning(
+            f"[yellow]{skipped} repeated student capture(s) skipped.[/yellow]"
+        )
 
     write_json(Path_Config.scanned_students, final_data)
     logger.info(
@@ -123,18 +174,25 @@ def get_student_info(
     return True
 
 
-def process_ocr_results(
-    captured_images: list, ocr_workers: int, space: ScriptSpace
+def ocr_captured_students(
+    captures: list[tuple[np.ndarray, str, StudentMatch]],
+    ocr_workers: int,
+    space: ScriptSpace,
 ) -> list[dict]:
-    """OCR the captured screenshots, keeping only records with a name.
+    """OCR the buffered captures, keeping only records with a name.
 
-    Always returns a list: an empty capture yields ``[]`` so callers decide
-    what to do instead of crashing on a falsy non-list.
+    Each capture carries the name text and picture match the capture loop
+    already read, so the worker reuses them instead of reading them again.
+    Always returns a list: an empty capture yields ``[]``.
     """
     worker = partial(student_ocr_worker, space=space)
     return [
         data
-        for data in run_ocr(captured_images, worker, ocr_workers)
+        for data in run_ocr(
+            captures,
+            lambda capture: worker(capture[0], name=capture[1], match=capture[2]),
+            ocr_workers,
+        )
         if data.get("Name")
     ]
 
@@ -150,6 +208,7 @@ def _validate_combat_types(results: list[dict]) -> None:
             read, known = result.get(key), meta.get(key)
             if read and known and read != known:
                 logger.warning(
-                    f"[yellow]Type mismatch for {meta.get('name')}: "
-                    f"screen says {key}={read}, data says {known}[/yellow]"
+                    f"[yellow]Type mismatch for {meta.get('name')} "
+                    f"(id={result.get('id')}): screen says {key}={read}, "
+                    f"data says {known}[/yellow]"
                 )

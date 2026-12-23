@@ -10,20 +10,15 @@ those that can be the student on screen.
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
-from src.core.paths import Path_Config
-from src.utils.data.io import read_json_or
+from src.core.image import crop_image
+from src.utils.data.game_tables import students as student_rows
 from src.utils.data.text_matcher import closest_candidates
-from src.utils.matching.artwork import load_artwork, student_artwork
+from src.utils.matching.artwork import best_artwork_match, student_artwork
 from src.utils.matching.combat_types import extract_combat_types
-from src.utils.matching.template import (
-    TemplateMatch,
-    best_match,
-    crop_region,
-    scales_around,
-)
+from src.utils.matching.identifier import best_artwork
+from src.utils.matching.template import scales_around, to_gray
 
 # Artwork pixels per script pixel, relative to the session's UI scale.
 PORTRAIT_SCALE = 1.2
@@ -39,8 +34,8 @@ OVERRULE_MARGIN = 0.15
 # How well the OCR name must match a database name to be trusted.
 NAME_THRESHOLD = 0.6
 
-_COARSE_SHRINK = 2
-_COARSE_CANDIDATES = 10
+_QUICK_PASS_SHRINK = 4
+_SHORTLIST_SIZE = 5
 
 
 @dataclass(frozen=True)
@@ -62,11 +57,10 @@ class StudentMatch:
 
 
 def _student_index() -> tuple[dict[str, list[int]], dict[int, dict]]:
-    """Database rows indexed by exact name and by id."""
-    rows = read_json_or(Path_Config.students_processed, [])
+    """Database rows indexed by exact name and by id (re-read when it changes)."""
     by_name: dict[str, list[int]] = {}
     meta_by_id: dict[int, dict] = {}
-    for row in rows:
+    for row in student_rows():
         try:
             student_id = int(row.get("id"))
         except (TypeError, ValueError):
@@ -132,72 +126,45 @@ def _ids_by_name(
             meta.get("ArmorType") == armor_type
         )
 
-    named = [student_id for student_id in fitting if student_id in ordered]
+    # The name's own order is the tie-break after the badges: sorting these by
+    # the database's row order would let a lookalike name ("Akane" for
+    # "Ayane") win just because its id comes first in the file.
+    name_rank = {student_id: rank for rank, student_id in enumerate(ordered)}
+    named = [student_id for student_id in fitting if student_id in name_rank]
+    named.sort(key=lambda student_id: (-agreement(student_id), name_rank[student_id]))
     rest = sorted(
-        (student_id for student_id in fitting if student_id not in ordered),
+        (student_id for student_id in fitting if student_id not in name_rank),
         key=lambda student_id: (agreement(student_id), -student_id),
         reverse=True,
     )
-    return sorted(named, key=agreement, reverse=True) + rest
-
-
-def _rank(
-    roi: np.ndarray, ids: list[int], scales: list[float], shrink: int = 1
-) -> list[tuple[float, int, float]]:
-    """``(score, id, scale)`` per matching artwork, best first."""
-    if shrink != 1:
-        roi = cv2.resize(
-            roi, None, fx=1 / shrink, fy=1 / shrink, interpolation=cv2.INTER_AREA
-        )
-        scales = [scale / shrink for scale in scales]
-
-    scored: list[tuple[float, int, float]] = []
-    for student_id in ids:
-        artwork = load_artwork(student_artwork(student_id))
-        if artwork is None:
-            continue
-        match: TemplateMatch = best_match(roi, artwork[0], artwork[1], scales)
-        if match.found:
-            scored.append((match.score, student_id, match.scale * shrink))
-    scored.sort(reverse=True)
-    return scored
+    return named + rest
 
 
 def _identify_by_image(
     roi: np.ndarray, ids: list[int], base: float
 ) -> tuple[float, int, float] | None:
-    """Best ``(score, id, scale)`` at full resolution, or None.
-
-    Every id is first compared at half resolution with a single scale; only
-    the shortlist is then compared at full resolution across the scale span.
-    """
-    shortlist = _rank(
+    """Best ``(score, id, runner-up)`` at full resolution, or None."""
+    found = best_artwork(
         roi,
         ids,
-        scales_around(base * PORTRAIT_SCALE, 0.0, SCALE_STEP),
-        shrink=_COARSE_SHRINK,
-    )[:_COARSE_CANDIDATES]
-    if not shortlist:
-        return None
-
-    ranked = _rank(
-        roi,
-        [student_id for _, student_id, _ in shortlist],
-        scales_around(base * PORTRAIT_SCALE, SCALE_SPAN, SCALE_STEP),
+        student_artwork,
+        base * PORTRAIT_SCALE,
+        span=SCALE_SPAN,
+        step=SCALE_STEP,
+        shortlist=_SHORTLIST_SIZE,
+        quick_shrink=_QUICK_PASS_SHRINK,
     )
-    if not ranked:
+    if found is None:
         return None
-    best_score, best_id, best_scale = ranked[0]
-    runner_up = ranked[1][0] if len(ranked) > 1 else 0.0
 
+    best_score = found.score
     # Refine the winner's scale at full resolution.
-    artwork = load_artwork(student_artwork(best_id))
-    if artwork is not None:
-        fine = scales_around(best_scale, 0.08, 0.02)
-        refined = best_match(roi, artwork[0], artwork[1], fine)
-        if refined.found and refined.score > best_score:
-            best_score = refined.score
-    return best_score, best_id, runner_up
+    refined = best_artwork_match(
+        to_gray(roi), student_artwork(found.key), scales_around(found.scale, 0.08, 0.02)
+    )
+    if refined.found and refined.score > best_score:
+        best_score = refined.score
+    return best_score, found.key, found.runner_up
 
 
 def identify_student(
@@ -223,7 +190,7 @@ def identify_student(
     if image is None or not hasattr(image, "shape"):
         return fallback
 
-    roi = crop_region(
+    roi = crop_image(
         image, space.locations.StudentSearchPattern.PORTRAIT, space.transform
     )
     if roi.size == 0:
@@ -242,7 +209,14 @@ def identify_student(
     by_image = _identify_by_image(roi, list(meta_by_id), space.transform.scale)
     if by_image is not None:
         best_score, best_id, runner_up = by_image
-        if best_score >= threshold and best_score - runner_up >= margin:
+        # Don't trust a picture match that contradicts the atk/armor colours
+        if (
+            best_score >= threshold
+            and best_score - runner_up >= margin
+            and _type_fits(
+                meta_by_id.get(best_id, {}), types.bullet_type, types.armor_type
+            )
+        ):
             return StudentMatch(
                 best_id,
                 best_score,

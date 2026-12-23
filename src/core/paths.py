@@ -18,28 +18,31 @@ class PathConfig:
         self.IMAGES_DIR = self.ASSETS_DIR / "images"
         self.TEMPLATES_DIR = self.IMAGES_DIR / "templates"
 
-        self.equipment_processed = self.DATA_DIR / "equipment_processed.json"
-        self.items_processed = self.DATA_DIR / "items_processed.json"
-        # Items the synced dataset leaves out (Elephs, gifts, choice boxes ...).
-        # A separate file, so a data sync never overwrites it.
+        # The community-maintained database (downloaded, not scanned).
+        self.equipment_data = self.DATA_DIR / "equipment.json"
+        self.items_data = self.DATA_DIR / "items.json"
+        # Items the community data leaves out (Elephs, gifts, choice boxes ...).
+        # A separate file, so a data update never overwrites it.
         self.items_extra = self.DATA_DIR / "items_extra.json"
-        self.students_processed = self.DATA_DIR / "students_processed.json"
-        self.currency_processed = self.DATA_DIR / "currency_processed.json"
+        self.students_data = self.DATA_DIR / "students.json"
+        self.currency_data = self.DATA_DIR / "currency.json"
 
         self.scanned_counts = self.OWNED_DIR / "scanned_counts.json"
         self.scanned_currencies = self.OWNED_DIR / "scanned_currencies.json"
         self.scanned_students = self.OWNED_DIR / "scanned_students.json"
 
-        self.final_equipment = self.OUTPUT_DIR / "equipment_final_values.json"
-        self.final_items = self.OUTPUT_DIR / "items_final_values.json"
-        self.final_students = self.OUTPUT_DIR / "students_final_values.json"
-        self.final_currencies = self.OUTPUT_DIR / "currencies_final_values.json"
+        # The scan results merged with the database, ready for the planners.
+        self.equipment_processed = self.OUTPUT_DIR / "equipment_processed.json"
+        self.items_processed = self.OUTPUT_DIR / "items_processed.json"
+        self.students_processed = self.OUTPUT_DIR / "students_processed.json"
+        self.currency_processed = self.OUTPUT_DIR / "currency_processed.json"
 
         # Justin Planner
         self.justin_planner_data = self.INPUT_DIR / "blue-archive-planner.json"
         self.justin_planner_merged_output = self.OUTPUT_DIR / "justin_data_final.json"
 
         self.SETTINGS_FILE = self.CONFIG_DIR / "settings.json"
+        self.HOTKEYS_FILE = self.CONFIG_DIR / "hotkeys.json"
 
         # GUI-only: user-supplied artwork (same tree as schaledb's paths).
         self.local_images = self.IMAGES_DIR / "local"

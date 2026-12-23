@@ -1,22 +1,22 @@
 """Processed-students DB access and dual-style id resolution."""
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from src.core.paths import Path_Config
-from src.utils.data.io import read_json_or
+from src.utils.data.game_tables import read_table
 
 UNKNOWN_ORDER = 10**9  # sorts below every known DefaultOrder
 
 
-def index_students(
-    path: Path | None = None,
+@lru_cache(maxsize=4)
+def _index_at(
+    path: str, mtime_ns: int
 ) -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Index the processed DB by id and by exact name."""
-    rows = read_json_or(path or Path_Config.students_processed, [])
     by_id: dict[int, dict[str, Any]] = {}
     by_name: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    for row in read_table(Path(path)):
         if (sid := row.get("id")) is not None:
             try:
                 by_id[int(sid)] = row
@@ -25,6 +25,21 @@ def index_students(
         if name := row.get("name"):
             by_name[name] = row
     return by_id, by_name
+
+
+def index_students(
+    path: Path | None = None,
+) -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Index the processed DB by id and by exact name (re-read when it changes).
+
+    The returned dicts are shared - read them, don't modify them.
+    """
+    target = path or Path_Config.students_data
+    try:
+        mtime_ns = target.stat().st_mtime_ns
+    except OSError:
+        return {}, {}
+    return _index_at(str(target), mtime_ns)
 
 
 def resolve_base_id(raw_id: Any, by_id: dict[int, dict[str, Any]]) -> int | None:
