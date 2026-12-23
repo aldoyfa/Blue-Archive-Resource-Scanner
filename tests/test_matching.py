@@ -336,3 +336,23 @@ def test_extra_item_is_not_renamed_to_a_lookalike(path_config):
     assert box is None
     assert notes is not None
     assert notes.icon == "known"
+
+
+def test_exact_name_beats_a_weak_picture_match(path_config, monkeypatch):
+    from src.utils.matching import students
+
+    space = ScriptSpace.for_screen(Size(1280, 720))
+    _students_db(
+        path_config,
+        [{"id": 13011, "name": "Momoi"}, {"id": 10200, "name": "Nagusa (Swimsuit)"}],
+    )
+    # An unloaded portrait: the background resembles another student.
+    monkeypatch.setattr(
+        students, "_identify_by_image", lambda *_: (0.68, 10200, 0.54)
+    )
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    match = identify_student(image, space, name="Momoi")
+
+    assert match.student_id == 13011
+    assert match.from_name

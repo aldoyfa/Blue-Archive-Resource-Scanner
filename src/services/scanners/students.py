@@ -103,15 +103,15 @@ def get_student_info(
         logger.debug(f"Mapped student {name!r}: {current_data}")
         student_id = r.get("id")
         key: int | str = student_id if student_id is not None else name
-        if key not in seen_keys:
-            seen_keys.add(key)
-            entry: dict = {"name": name, "current": current_data}
-            if student_id is not None:
-                entry["id"] = student_id
-            final_data["characters"].append(entry)
-        else:
-            # Duplicate hit after loop boundary (rare OCR edge case)
-            break
+        if key in seen_keys:
+            # Skip only this record: the students after it are still valid.
+            logger.warning(f"Skipped a repeated record for {name} ({key})")
+            continue
+        seen_keys.add(key)
+        entry: dict = {"name": name, "current": current_data}
+        if student_id is not None:
+            entry["id"] = student_id
+        final_data["characters"].append(entry)
 
     write_json(Path_Config.scanned_students, final_data)
     logger.info(
