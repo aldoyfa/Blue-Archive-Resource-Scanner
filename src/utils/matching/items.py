@@ -1,9 +1,9 @@
-"""Identify an item or equipment icon from the detail panel's artwork.
+"""Identify an item or equipment icon from the detail panel.
 
-The icon is matched against ``item/icon`` or ``equipment/icon`` first, without
-any help. Only when that is not confident does OCR's name decide (fuzzy-matched
-against the icon's database name), so tier/rarity variants that share a
-silhouette still fall back to the text that read the tier number.
+A name that OCR read exactly decides at once. Otherwise the icon is matched
+against the ``item/icon`` or ``equipment/icon`` artwork, and only when that is
+not confident does the closest database name decide, so tier/rarity variants
+that share a silhouette fall back to the text that read the tier number.
 """
 
 from collections.abc import Collection
