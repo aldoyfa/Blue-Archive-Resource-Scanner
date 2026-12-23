@@ -29,7 +29,7 @@ Results are saved in `output/`.
 
 ## Issues
 
-Report problems with Linux mode or the changes above [to me](https://github.com/aldoyfa/Blue-Archive-Resource-Scanner/issues). For anything else, use the [original repo](https://github.com/FleetingComet/Blue-Archive-Resource-Scanner/issues).
+Please don't report Linux mode problems to the original author, since that part only exists here. If the same problem happens in the original version, report it [there](https://github.com/FleetingComet/Blue-Archive-Resource-Scanner/issues).
 
 ## License
 
