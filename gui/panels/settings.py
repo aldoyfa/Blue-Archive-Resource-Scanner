@@ -30,7 +30,13 @@ from gui.ui import (
     show_error,
 )
 from src.constant import Screen
-from src.core.config import AppSettings, Config, TargetPlatform, apply_updates
+from src.core.config import (
+    DESKTOP_PLATFORMS,
+    AppSettings,
+    Config,
+    TargetPlatform,
+    apply_updates,
+)
 from src.core.paths import Path_Config
 from src.utils.cli.config_utils import load_screens_from_config
 from src.utils.hotkeys import HotkeySettings, normalize_hotkey
@@ -72,7 +78,7 @@ PLATFORM_CHOICES = [
     ),
     (TargetPlatform.DEVICE, "Real Android phone / tablet over USB or Wi-Fi"),
 ]
-if sys.platform in ("win32", "linux"):  # desktop backends: Windows, Linux (Hyprland)
+if sys.platform in DESKTOP_PLATFORMS:
     PLATFORM_CHOICES.insert(
         0, (TargetPlatform.DESKTOP, "PC client / desktop window (Blue Archive PC app)")
     )

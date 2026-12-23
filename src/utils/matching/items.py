@@ -6,6 +6,7 @@ against the icon's database name), so tier/rarity variants that share a
 silhouette still fall back to the text that read the tier number.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from functools import partial
 
@@ -65,24 +66,17 @@ def name_for_icon(kind: str, icon: str) -> str | None:
     return None
 
 
-def _is_extra_item(name: str | None, rows: tuple[dict, ...]) -> bool:
+def _is_extra_item(name: str, known: Collection[str]) -> bool:
     """Whether OCR read an item that only the extra dataset knows.
 
     Those have no row to match against, so the picture or the lenient name
     fallback would pick a lookalike ("... Tech Notes Choice Box" becoming
     "... Tech Notes (Gehenna)") and hide that item's own count.
     """
-    if not name:
-        return False
-    known = {row["name"] for row in rows if row.get("name")}
-    extra = {
-        row["name"]
-        for row in read_table(Path_Config.items_extra)
-        if row.get("name")
-    }
+    extra = [row["name"] for row in read_table(Path_Config.items_extra)]
     # Known names go first, so they win a tie.
-    match = find_closest(name, [*known, *(extra - known)])
-    return match is not None and match not in known
+    closest = find_closest(name, [*known, *extra])
+    return closest is not None and closest not in known
 
 
 def identify_icon(
@@ -99,8 +93,8 @@ def identify_icon(
 
     ``kind`` selects the icon collection (``item`` or ``equipment``). ``name``
     is the OCR text: an exact, unique database name decides at once. Otherwise
-    the picture is tried, then the closest name. Returns None when neither can decide, or when the name belongs
-    to an item of the extra dataset.
+    the picture is tried, then the closest name. Returns None when neither can
+    decide, or when the name belongs to an item of the extra dataset.
     """
     if image is None or not hasattr(image, "shape") or kind not in _KINDS:
         return None
@@ -108,27 +102,26 @@ def identify_icon(
     rows = _rows(kind)
     if not rows:
         return None
-    if kind == "item" and _is_extra_item(name, rows):
-        return None  # the OCR name identifies it
     names_by_icon = {row["icon"]: row.get("name") for row in rows}
+    icons_by_name: dict[str, list[str]] = {}
+    for row in rows:
+        icons_by_name.setdefault(row.get("name") or "", []).append(row["icon"])
 
-    # Many icons look alike once scaled down: "Sports Gloves" scored 0.905 while
-    # an unrelated "Heat Pack" got 0.933. Text that is exactly one database name
-    # is the stronger evidence.
     if name:
-        exact = [row["icon"] for row in rows if row.get("name") == name]
+        # Many icons look alike once scaled down: "Sports Gloves" scored 0.905
+        # while an unrelated "Heat Pack" got 0.933. Text that is exactly one
+        # database name is the stronger evidence.
+        exact = icons_by_name.get(name, [])
         if len(exact) == 1:
             return IconMatch(exact[0], name, score=0.0, margin=0.0, from_name=True)
+        if kind == "item" and _is_extra_item(name, icons_by_name):
+            return None
 
     region_name = _KINDS[kind]
     region = getattr(space.locations.SearchPattern, region_name).ICON
     roi = crop_image(image, region, space.transform)
     if roi.size == 0:
         return None
-
-    icons_by_name: dict[str, list[str]] = {}
-    for row in rows:
-        icons_by_name.setdefault(row.get("name") or "", []).append(row["icon"])
 
     found = best_artwork(
         roi,

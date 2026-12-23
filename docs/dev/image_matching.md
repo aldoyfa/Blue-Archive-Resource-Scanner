@@ -4,11 +4,15 @@ OCR reads text. Matching reads pictures. It answers a different question:
 "which known picture is this?" - a student portrait, an item icon, or the
 coloured type badges.
 
-It is used as a second opinion, not a replacement, but the picture is asked
-first:
+It is used as a second opinion, not a replacement. For items and equipment, a
+name that OCR read exactly decides at once: many icons look alike once scaled
+down. Otherwise the picture is asked first:
 
 - Matching compares the picture against every known artwork.
-- If it is confident, its answer wins, even when OCR read a different name.
+- If it is confident, its answer wins, even when OCR read a different name. To
+  overrule a student name that OCR read exactly it must be very confident
+  (`OVERRULE_SCORE`, `OVERRULE_MARGIN`), because the portrait may still have been
+  loading.
 - If it is not sure (low score, or two pictures almost identical), the OCR
   name decides by fuzzy-matching it against the database.
 - If neither can decide, the student match comes back with no id (and the
@@ -16,6 +20,8 @@ first:
 
 ```mermaid
 flowchart TD
+    N[Exact item name?] -->|yes| D
+    N -->|no, or a student| A
     A[Picture matched?] -->|confident| B[Use the picture's answer]
     A -->|low score or close runner-up| C[OCR name + combat types]
     C -->|a name matches| D[Use the name's answer, from_name=True]
@@ -89,13 +95,16 @@ types = extract_combat_types(image, space)
 print(types.bullet_type, types.armor_type)
 ```
 
-- `name=` is optional. It is the OCR hint, used only when the picture is not
-  confident, together with the attack/armour badge colours `identify_student`
-  reads itself: the name picks similar students, and the types widen that list
+- `name=` is optional. It is the OCR hint. Apart from the exact names described
+  above, it is used only when the picture is not confident, together with the
+  attack/armour badge colours `identify_student` reads itself: the name picks similar students, and the types widen that list
   to every student whose row fits the badges and rank them by how many badges
   agree (a row that fits beats a closer spelling). A misread badge never loses
   the name's answer: if no row fits, the name's list is used unchanged.
 - `kind` for `identify_icon` is `"item"` or `"equipment"`.
+- `identify_icon` returns `None` for items that are only listed in
+  `assets/data/items_extra.json` (Elephs, gifts, choice boxes ...). Their artwork
+  is not compared, so the OCR name is kept.
 
 `identify_student` always returns a `StudentMatch`: `student_id` is None when
 nothing could decide, and `bullet_type` / `armor_type` are always filled with

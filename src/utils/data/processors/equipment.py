@@ -20,8 +20,7 @@ class EquipmentProcessor(BaseProcessor):
             category = item.category
             key = item.id if category == "Exp" else item.tier
 
-            scanned = pairs.get(item.name)
-            value = name_map[scanned] if scanned is not None else 0
+            value = name_map.get(pairs.get(item.name), 0)
 
             if "WeaponExpGrowth" in category:
                 icon_key = int(item.icon.split("_")[-1]) + 1

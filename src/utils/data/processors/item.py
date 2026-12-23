@@ -22,27 +22,23 @@ class ItemProcessor(BaseProcessor):
         the extra dataset are listed only when they were scanned.
         """
         extras = self.process_json(read_json_or(Path_Config.items_extra, []))
-        pairs = assign_names(name_map, [item.name for item in items + extras])
-
-        result = {}
-        for item in items:
-            # pop: a name shared by two IDs must not be counted twice
-            scanned = pairs.pop(item.name, None)
-            result[item.id] = name_map[scanned] if scanned is not None else 0
-        for item in extras:
-            scanned = pairs.pop(item.name, None)
-            if scanned is not None:
-                result[item.id] = name_map[scanned]
-
-        self._report_unknown(name_map, items + extras)
-        return result
-
-    @staticmethod
-    def _report_unknown(name_map: dict, items: list[Item]) -> None:
-        """Log scanned names no dataset knows, so they do not vanish silently."""
+        # The scan file also holds equipment. Its names take part so that they
+        # are neither mistaken for items nor reported as unknown.
         equipment = read_json_or(Path_Config.equipment_data, [])
-        known = [item.name for item in items] + [row["name"] for row in equipment]
-        matched = set(assign_names(name_map, known).values())
+        known = [item.name for item in items + extras]
+        known += [row["name"] for row in equipment]
+        pairs = assign_names(name_map, known)
+
+        matched = set(pairs.values())
         unknown = [f"{n} x{c}" for n, c in name_map.items() if n not in matched]
         if unknown:
             logger.warning(f"Not in the item data, left out: {', '.join(unknown)}")
+
+        # pop: a name shared by two ids must not be counted twice.
+        result = {
+            item.id: name_map.get(pairs.pop(item.name, None), 0) for item in items
+        }
+        for item in extras:
+            if item.name in pairs:
+                result[item.id] = name_map[pairs.pop(item.name)]
+        return result

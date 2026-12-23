@@ -112,6 +112,18 @@ To use the Blue Archive Resources Scanner, ensure you have the following install
 
 ---
 
+### PC client on Linux
+
+Desktop mode can scan the Steam client (Proton) on Linux. It needs:
+
+- **Hyprland**: other desktops are not supported, use an emulator or device over ADB there.
+- **grim** for screenshots.
+- **ydotool**, with its `ydotoold` service running, for clicks and scrolling.
+
+Start the game, leave it on the home screen, and choose the desktop platform in Settings. The scan moves your real mouse pointer, so leave the mouse alone until it finishes.
+
+---
+
 ## Documentation
 
 See the docs/website index for quick links to user and developer guides:
@@ -204,7 +216,7 @@ The exporters in `tools/` turn your scanned data into files other planners can i
 
 ### Future Plans:
 
-- Support other platforms (Linux) (someone tested it using waydroid)
+- Support more Linux desktops (the PC client works on Hyprland; someone tested waydroid)
   - Develop an Android app for convenient usage (using Kotlin, pls help I have skill issue).
 
 ---

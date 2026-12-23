@@ -48,18 +48,22 @@ def assign_names(
     """
     known = list(dict.fromkeys(known))
     known_set = set(known)
-    pairs = {name: name for name in scanned if name in known_set}
-
-    fuzzy = []
+    pairs: dict[str, str] = {}
+    fuzzy: list[tuple[float, str, str]] = []
     for name in scanned:
         if name in known_set:
+            pairs[name] = name
             continue
         match = process.extractOne(
             name, known, scorer=fuzz.ratio, score_cutoff=threshold * 100
         )
         if match:
-            fuzzy.append((match[1], match[0], name))
-    for _score, target, name in sorted(fuzzy, key=lambda row: -row[0]):
+            target, score, _ = match
+            fuzzy.append((score, target, name))
+
+    # The closest spelling gets the first pick.
+    fuzzy.sort(key=lambda row: row[0], reverse=True)
+    for _, target, name in fuzzy:
         pairs.setdefault(target, name)
     return pairs
 

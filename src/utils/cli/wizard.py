@@ -5,7 +5,7 @@ from typing import Any
 from rich.prompt import Confirm, FloatPrompt, IntPrompt
 
 from src.constant import USER_FACING_SCREENS, Screen
-from src.core.config import AppSettings, TargetPlatform
+from src.core.config import DESKTOP_PLATFORMS, AppSettings, TargetPlatform
 from src.utils.cli.cli import ask, ask_for_device, choose, console, header
 from src.utils.cli.config_utils import load_screens_from_config
 from src.utils.hotkeys import HotkeySettings, normalize_hotkey
@@ -43,10 +43,11 @@ def run_wizard(
 ) -> tuple[dict[str, Any], list[Screen], HotkeySettings]:
     header("Step 1 - Setup")
 
-    # Desktop mode has Windows and Linux (Hyprland) backends; macOS uses ADB.
-    desktop_ok = sys.platform in ("win32", "linux")
+    # Desktop mode is only offered where a backend exists. Everyone else scans
+    # an emulator/device over ADB.
+    has_desktop = sys.platform in DESKTOP_PLATFORMS
     platform_options = []
-    if desktop_ok:
+    if has_desktop:
         platform_options.append(
             (
                 TargetPlatform.DESKTOP.value,
@@ -67,12 +68,12 @@ def run_wizard(
     )
 
     default_platform = previous.target_platform
-    if default_platform == TargetPlatform.DESKTOP and not desktop_ok:
+    if default_platform == TargetPlatform.DESKTOP and not has_desktop:
         default_platform = TargetPlatform.EMULATOR
 
-    if not desktop_ok:
+    if not has_desktop:
         console.print(
-            "[dim]Desktop (PC client) mode is Windows/Linux only; using ADB here.[/dim]"
+            "[dim]Desktop (PC client) mode needs Windows or Linux; using ADB here.[/dim]"
         )
 
     mode = choose(

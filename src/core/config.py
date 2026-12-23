@@ -16,6 +16,10 @@ class TargetPlatform(str, Enum):
     DESKTOP = "desktop"
 
 
+# ``sys.platform`` values with a desktop backend (on Linux: Hyprland only).
+DESKTOP_PLATFORMS = ("win32", "linux")
+
+
 class OCREngine(str, Enum):
     RAPIDOCR = "rapidocr"
 

@@ -226,15 +226,18 @@ def identify_student(
             )
 
     # The picture was not sure enough: the name picks, the types narrow it.
-    # (An exact, unique name needs no help from the types.)
-    ids = exact if len(exact) == 1 else _ids_by_name(
-        name,
-        by_name,
-        meta_by_id,
-        types.bullet_type,
-        types.armor_type,
-        name_threshold,
-    )
+    # An exact, unique name needs no help from the types.
+    if len(exact) == 1:
+        ids = exact
+    else:
+        ids = _ids_by_name(
+            name,
+            by_name,
+            meta_by_id,
+            types.bullet_type,
+            types.armor_type,
+            name_threshold,
+        )
     if ids:
         return StudentMatch(
             ids[0],

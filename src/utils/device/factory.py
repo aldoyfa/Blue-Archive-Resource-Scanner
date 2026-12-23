@@ -14,9 +14,9 @@ def create_device(settings: AppSettings) -> DeviceController:
         platform_ = platform_.value
 
     if platform_ == TargetPlatform.DESKTOP.value:
-        # Imported lazily on purpose: each backend depends on OS-specific modules
-        # (pywin32 / windows-capture, hyprctl), so a module-level import here would
-        # make even ADB mode fail to start on other platforms.
+        # Imported lazily on purpose: the Windows backend depends on Windows-only
+        # modules (pywin32 / windows-capture), so a module-level import here would
+        # make even ADB mode fail to start on Linux/macOS.
         if sys.platform == "win32":
             from src.utils.device.desktop.desktop_device import DesktopDevice
 

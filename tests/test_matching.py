@@ -413,9 +413,7 @@ def test_exact_name_beats_a_weak_picture_match(path_config, monkeypatch):
         [{"id": 13011, "name": "Momoi"}, {"id": 10200, "name": "Nagusa (Swimsuit)"}],
     )
     # An unloaded portrait: the background resembles another student.
-    monkeypatch.setattr(
-        students, "_identify_by_image", lambda *_: (0.68, 10200, 0.54)
-    )
+    monkeypatch.setattr(students, "_identify_by_image", lambda *_: (0.68, 10200, 0.54))
     image = np.zeros((720, 1280, 3), dtype=np.uint8)
 
     match = identify_student(image, space, name="Momoi")
