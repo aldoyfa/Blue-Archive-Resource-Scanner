@@ -120,3 +120,21 @@ def test_only_names_in_no_dataset_are_reported_unknown(path_config, monkeypatch)
     assert len(warnings) == 1
     assert "Mystery Box x2" in warnings[0]
     assert "Sports Gloves" not in warnings[0]
+
+
+def test_credit_card_shards_count_goes_to_the_ordinary_id(path_config):
+    items = [_item(200001, "Credit Card Shards"), _item(200003, "Credit Card Shards")]
+    result = _process(path_config, items, {"Credit Card Shards": 12})
+    assert result == {"200001": 0, "200003": 12}
+
+
+def test_closest_spelling_wins_and_the_loser_stays_unmatched(path_config):
+    items = [
+        _item(122, "Low-Purity Wolfsegg Steel"),
+        _item(123, "High-Purity Wolfsegg Steel"),
+    ]
+    # Both are closest to 123. The worse spelling comes first, and it is also
+    # close enough to 122, but it must not fall back to it.
+    owned = {"Hgh-Purty Wolfsegg Steel": 5, "High-Purity Wolfsegg Stel": 2}
+    result = _process(path_config, items, owned)
+    assert result == {"122": 0, "123": 2}

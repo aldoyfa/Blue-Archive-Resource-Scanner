@@ -7,6 +7,10 @@ from src.utils.log import get_logger
 
 logger = get_logger("processors")
 
+# Database names shared by several ids: the id that gets the scanned count.
+# 200001 is the redeemable version of the shards, 200003 the ordinary one.
+CANONICAL_IDS = {"Credit Card Shards": 200003}
+
 
 class ItemProcessor(BaseProcessor):
     def __init__(self):
@@ -27,18 +31,18 @@ class ItemProcessor(BaseProcessor):
         equipment = read_json_or(Path_Config.equipment_data, [])
         known = [item.name for item in items + extras]
         known += [row["name"] for row in equipment]
-        pairs = assign_names(name_map, known)
+        pairs = assign_names(scanned=name_map, known=known)
 
         matched = set(pairs.values())
         unknown = [f"{n} x{c}" for n, c in name_map.items() if n not in matched]
         if unknown:
             logger.warning(f"Not in the item data, left out: {', '.join(unknown)}")
 
-        # pop: a name shared by two ids must not be counted twice.
-        result = {
-            item.id: name_map.get(pairs.pop(item.name, None), 0) for item in items
+        # One id per name, so a shared name is never counted twice.
+        owners = {i.name: i.id for i in reversed(items + extras)} | CANONICAL_IDS
+        counts = {
+            item.id: name_map[pairs[item.name]]
+            for item in items + extras
+            if item.name in pairs and owners[item.name] == item.id
         }
-        for item in extras:
-            if item.name in pairs:
-                result[item.id] = name_map[pairs.pop(item.name)]
-        return result
+        return {item.id: 0 for item in items} | counts
