@@ -204,3 +204,14 @@ python -m tools.location_preview tests/screenshots/1280x720/student_info.png
 ```
 
 Sources: `desktop` (live game window), `adb` (live device), `screenshot` (newest screenshot file), `screenshot=path.png`, or a plain image path. Extras: `--screen WxH`, `--group <name>`, `--filter <text>`, `--scale <n>`, `--save`, `--no-window`. In the preview window, `s` saves the image and `q` / Esc closes it.
+
+## Match preview
+
+Draws how the scanner identified a screenshot: the game panel, the closest artwork with its scores, and what the picture alone says compared to the scanner's answer:
+
+```bash
+python -m tools.match_preview shot.png
+python -m tools.match_preview shot.png --kind student --top 5
+```
+
+It detects whether the screenshot shows an item, equipment or a student (`--kind` overrides it) and writes **`output/match_<screenshot>.png`** (`--output` changes it).
